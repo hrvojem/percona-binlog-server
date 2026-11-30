@@ -1369,6 +1369,45 @@ bucket). The `--s3-*` options default to that server and bucket.
   through the proxy's byte counters (this measurement surfaced ticket 17, PBS-82, the
   whole-binlog re-upload at every checkpoint).
 
+- **`s3_compat_servers.sh`** and **`s3_compat_test.py`** — the same S3
+  storage against other servers: MinIO (built from its last source release,
+  since it publishes no binaries any more), Garage and SeaweedFS, each
+  single-node on `127.0.0.1` with throwaway keys
+  (`s3_compat_servers.sh install | start <server> [region] | mount <server>
+  | stop all`; `mount` is an rclone FUSE mount of the bucket, the
+  `--s3-bucket-dir` the harnesses read the objects through).
+  `s3_compat_test.py --server <name>` runs the S3 requests that differ most
+  between servers: a basic `fetch` with `list` and both searches; more than
+  1,000 objects (ListObjectsV2 pagination) with a resumed `fetch` and
+  `purge_binlogs`; a 20 MB row (multipart upload); storage prefixes with a
+  nested path, a space (raw and `%20`), a dot, `//` and `..`; a `.tmp`
+  object below the storage; a wrong secret and a missing bucket. Not part
+  of the nightly (the servers need setting up).
+
+  First run (2026-11-30; MinIO RELEASE.2025-10-15T17-29-55Z, Garage
+  2.5.0, SeaweedFS 4.54; debug build, MySQL 8.4; both modes):
+  `fetch_crash_test.py --storage s3` (5 examples) and every
+  `s3_compat_test.py` case pass on all three, with the same results
+  everywhere. 1,101 binlogs (2,204 objects) fetch in 43 to 74 s, a
+  resumed `fetch` lists them in 4 to 6 s, `purge_binlogs` and `list` page
+  through them correctly; the 20 MB object goes up in parts; the `.tmp`
+  object is kept; a wrong secret or a missing bucket ends `fetch` with exit
+  1 in under half a second with the server's error (`SignatureDoesNotMatch`
+  / `AccessDenied`, `NoSuchBucket`). Found on every server alike:
+  * a space in the storage prefix fails with `leftover
+    [boost.url.grammar:4]`, which does not say the URI needs `%20` (the
+    encoded prefix works: it is decoded and stored as `a b`);
+  * `..` in the prefix reaches the server unchanged: MinIO refuses the
+    first listing (`XMinioInvalidResourceName`), SeaweedFS the first upload
+    (`InvalidRequest`), Garage stores the objects under a literal
+    `x/../y/` key, so the same configuration fails or works by server;
+  * an `http[s]://` storage URI has no way to give a region: `binlog_server`
+    always signs for `us-east-1`, so Garage with its default region
+    `garage` rejects every request (`AuthorizationHeaderMalformed ...
+    unexpected scope: '.../us-east-1/s3/aws4_request', expected:
+    '.../garage/s3/aws4_request'`); it works only when the server is set to
+    `us-east-1`. `x//y` is stored as `x/y` everywhere.
+
 The `fetch_crash_test.py` state machine also runs against S3 with
 `--storage s3`. The nightly runs it on S3 storage every night (5 examples
 per mode) and `s3_fault_sweep.py` on Mondays (position) and Fridays (gtid);

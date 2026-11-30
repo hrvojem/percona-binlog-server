@@ -447,8 +447,17 @@ class BinlogServer:
 
     def reset(self):
         self.workdir.mkdir(parents=True, exist_ok=True)
-        shutil.rmtree(self.storage, ignore_errors=True)
-        self.storage.mkdir(parents=True)
+        # a bucket mounted with rclone (s3_compat_servers.sh) can list an
+        # object a moment late, so a removal can find the directory not
+        # empty, and some servers (SeaweedFS) keep an emptied directory
+        for _ in range(10):
+            shutil.rmtree(self.storage, ignore_errors=True)
+            if not self.storage.exists() or not any(self.storage.iterdir()):
+                break
+            time.sleep(0.5)
+        self.storage.mkdir(parents=True, exist_ok=True)
+        if any(self.storage.iterdir()):
+            raise RuntimeError(f"cannot empty the storage {self.storage}")
         if self.s3 is not None:
             shutil.rmtree(self.workdir / "s3-buffer", ignore_errors=True)
         self.log_path.unlink(missing_ok=True)

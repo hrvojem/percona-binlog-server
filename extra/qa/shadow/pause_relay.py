@@ -25,11 +25,16 @@ usage: pause_relay.py <listen port> <server host> <server port> [<windows>]
                    works)
 environment:
   RELAY_CUT=<n>          close connection #RELAY_CUT_CONN (default 1) once
-                         <n> bytes went from the server to the client
+                         <n> bytes went in direction RELAY_CUT_DIR: down
+                         (server -> client, the default) or up
   RELAY_CUT_MODE=fin|rst a FIN (shutdown) or an RST (SO_LINGER 0) to both
-                         ends (default fin)
-  RELAY_RECORD=<file>    write what connection #1 carried from the server to
-                         the client to <file> (to place the cuts)
+                         ends (default fin); Shadow 3.3 sends no RST (no
+                         SO_LINGER, its TCP never sends one): it logs that
+                         and sends a FIN
+  RELAY_RECORD=<prefix>  write what each connection carried to
+                         <prefix>.<n>.down and <prefix>.<n>.up (to place
+                         the cuts); connection #1's down stream also to
+                         <prefix> itself
 Logs one line per connection and window to stdout.
 """
 import os
@@ -55,6 +60,7 @@ WINDOWS = []
 CUT = int(os.environ.get("RELAY_CUT", "-1"))
 CUT_MODE = os.environ.get("RELAY_CUT_MODE", "fin")
 CUT_CONN = int(os.environ.get("RELAY_CUT_CONN", "1"))
+CUT_DIR = os.environ.get("RELAY_CUT_DIR", "down")
 RECORD = os.environ.get("RELAY_RECORD", "")
 
 
@@ -89,22 +95,47 @@ class Connection:
     def __init__(self, number, client, server):
         self.number, self.client, self.server = number, client, server
         self.opened = now()
-        self.down_bytes = 0
+        self.bytes = {"down": 0, "up": 0}
         self.cut = CUT if number == CUT_CONN else -1
-        self.record = open(RECORD, "wb") if RECORD and number == 1 else None
+        self.record = {}
+        if RECORD:
+            for direction in ("down", "up"):
+                self.record[direction] = [
+                    open(f"{RECORD}.{number}.{direction}", "wb")]
+            if number == 1:
+                self.record["down"].append(open(RECORD, "wb"))
+
+    @property
+    def down_bytes(self):
+        return self.bytes["down"]
+
+    def write_record(self, direction, data):
+        for f in self.record.get(direction, ()):
+            f.write(data)
+            f.flush()
 
     def cut_now(self):
-        log(f"#{self.number} cut after {self.down_bytes} bytes ({CUT_MODE})")
+        log(f"#{self.number} cut after {self.bytes[CUT_DIR]} bytes"
+            f"{'' if CUT_DIR == 'down' else ' up'} ({CUT_MODE})")
         for sock in (self.client, self.server):
-            try:
-                if CUT_MODE == "rst":
+            linger = False
+            if CUT_MODE == "rst":
+                try:
                     sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
                                     struct.pack("ii", 1, 0))
-                else:
+                    linger = True
+                except OSError as error:
+                    # Shadow 3.3's TCP has no SO_LINGER and sends no RST
+                    log(f"#{self.number} cut: no RST ({error}), FIN instead")
+            try:
+                if not linger:
                     sock.shutdown(socket.SHUT_RDWR)
-                sock.close()
             except OSError as error:
                 log(f"#{self.number} cut: {error}")
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     def pump(self, src, dst, direction):
         try:
@@ -115,20 +146,17 @@ class Connection:
                     break
                 # bytes read just before a window opened wait for its end
                 wait_open(direction, self.opened)
-                if direction == "down":
-                    if 0 <= self.cut < self.down_bytes + len(data):
-                        data = data[:self.cut - self.down_bytes]
-                        if data:
-                            dst.sendall(data)
-                        self.down_bytes += len(data)
-                        if self.record:
-                            self.record.write(data)
-                        self.cut_now()
-                        return
-                    self.down_bytes += len(data)
-                    if self.record:
-                        self.record.write(data)
-                        self.record.flush()
+                if direction == CUT_DIR and \
+                        0 <= self.cut < self.bytes[direction] + len(data):
+                    data = data[:self.cut - self.bytes[direction]]
+                    if data:
+                        dst.sendall(data)
+                    self.bytes[direction] += len(data)
+                    self.write_record(direction, data)
+                    self.cut_now()
+                    return
+                self.bytes[direction] += len(data)
+                self.write_record(direction, data)
                 dst.sendall(data)
         except OSError as error:
             log(f"#{self.number} {direction}: {error}")
@@ -166,7 +194,8 @@ def serve(client, peer, host, port, number):
             sock.close()
         except OSError:
             pass
-    log(f"#{number} closed after {conn.down_bytes} bytes down")
+    log(f"#{number} closed after {conn.bytes['down']} bytes down, "
+        f"{conn.bytes['up']} up")
 
 
 def main():
@@ -176,7 +205,8 @@ def main():
     for start, end, flags in WINDOWS:
         log(f"pause window {start:g} s to {end:g} s {' '.join(sorted(flags))}")
     if CUT >= 0:
-        log(f"cut of connection #{CUT_CONN} after {CUT} bytes ({CUT_MODE})")
+        log(f"cut of connection #{CUT_CONN} after {CUT} bytes {CUT_DIR}"
+            f" ({CUT_MODE})")
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(("0.0.0.0", listen_port))

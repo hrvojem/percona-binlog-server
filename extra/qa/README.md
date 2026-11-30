@@ -658,13 +658,25 @@ keystream check below), `replica_pbs_kill` (one kill while a replica
 streams from `pull`), and `s3_pbs_kill` and `enc_s3_pbs_kill` (the first
 rotation on an S3 storage, plain and encrypted); `big_kill` and
 `huge_event_kill` kill it at a second (`<set>/+<n>s`) while the 20 MB
-transaction or the 9 MiB event is on its way. The cut sets close `pull`'s
-first connection to the source after exactly `<n>` bytes towards `pull`
-(`<set>/<n>b`): `cut_fin` and `cut_rst` (a FIN or an RST, with TLS off so
-the cuts fall on MySQL packet and event boundaries, read from a recording
-of the `cut_ref` run: a packet's start, inside its length, an event's
-header, body and checksum) and `cut_tls` (inside the TLS records of
-`pull`'s default connection). The nightly passes the day of the year as the seed;
+transaction or the 9 MiB event is on its way, and `fetch_kill` kills a
+`fetch` around its rotation (the `fetch` case runs `fetch` every 15 s
+instead of `pull`). The cut sets close a connection with a FIN after
+exactly `<n>` bytes in one direction (`<set>/<n>b`, or
+`<set>/<connection><u|d><n>b` where a link has several connections),
+placed from a recording of a reference run: `cut_fin` (`pull`'s first
+connection to the source, with TLS off so the cuts fall on MySQL packet
+and event boundaries: a packet's start, inside its length, an event's
+header, body and checksum), `cut_tls` (inside the TLS records of `pull`'s
+default connection), `enc_cut` (`cut_fin` on an encrypted storage),
+`replica_cut` and `replica_cut_up` (the listener's connection to a
+replica: what PBS sends, and what the replica sends), `s3_cut` and
+`enc_s3_cut` (any of `pull`'s S3 requests, one connection each: in the
+request line, the headers, an upload's body, or the response; `pull` runs
+under a wrapper that starts it again after an exit, ticket 98) and
+`fetch_cut` (one `fetch`'s connection: that fetch may fail, the next must
+complete the storage). `enc_half_open` and `enc_oneway_down` repeat those
+two cases on an encrypted storage. Shadow 3.3 sends no RST, so no case
+cuts with one (`shadow/README.md`). The nightly passes the day of the year as the seed;
 a failing case's JSON line names its seed. Each run deletes its MySQL data
 directories at the end (`KEEP_DATA=1` keeps them): they were about 200 MB a
 run, and the sweeps filled the QA host's disk on 2026-11-24.
@@ -792,9 +804,11 @@ now 90 minutes):
   to the source; the source keeps one Binlog Dump thread for it 5 s before
   the silence ends. `replica_half_open`: the replica gets every row.
 * Cuts: 1,427 cut points in the plaintext stream, 251 in the TLS one;
-  every cut tried (FIN and RST, in the greeting, in a packet's length, in
-  event headers and bodies, inside TLS records) ends with a reconnect and
-  a storage equal to the source.
+  every cut tried (in the greeting, in a packet's length, in event headers
+  and bodies, inside TLS records) ends with a reconnect and a storage equal
+  to the source. The `cut_rst` cases sent a FIN as well, not an RST (found
+  on 2026-11-27: Shadow refuses `SO_LINGER` and its TCP never sends an
+  RST); the set has been removed.
 * `s3_slow`: `pull`'s RSS stays below 75 MB, 25 uploads, the S3 buffer
   directory 8 KiB at the end. `big_kill` and `huge_event_kill`: a kill
   while the big transaction or event is in flight always recovers: the
@@ -807,6 +821,33 @@ now 90 minutes):
   "binlog truncated in the middle of event"). A 48 MiB row event failed
   under Shadow and streams fine natively, so `huge_event` uses 9 MiB
   (`shadow/README.md`).
+
+Fifth round on 2026-11-27 (seed 331, both modes; the whole stage takes
+about 81 minutes per mode, and the nightly's timeout for it is now 2
+hours). Only known tickets fail (6, 38, 40, 43, 98 in position mode; 94,
+43, 98, 32 in GTID mode):
+
+* `replica_cut` and `replica_cut_up`: a cut of the listener's connection
+  in either direction (handshake, queries, COM_BINLOG_DUMP, events) ends
+  with the replica reconnecting and getting every row.
+* `s3_cut` and `enc_s3_cut`: the AWS CRT client opens one connection per
+  request (about 90 in a `basic` run) and retries a request whose
+  connection was cut on a new connection about 0.5 s later, so a single
+  cut (request line, headers, upload body, response) never made `pull`
+  exit; ticket 98 needs a longer outage. The storage ends equal to the
+  source.
+* `enc_cut`, `enc_half_open`, `enc_oneway_down`: the same results on an
+  encrypted storage.
+* `fetch`: every `fetch` exits 0. `fetch_cut`: a cut `fetch` exits 1
+  ("fetching binlog events loop did not reach EOF") and the next one
+  completes the storage. `fetch_kill`: all 61 kill points around a
+  `fetch`'s rotation (position mode) recover on the next `fetch`.
+* Ticket 94 (PBS-167) is broader in GTID mode than one trailing
+  transaction: in `enc_oneway_down` `pull` receives the whole backlog when
+  the silence ends at 160 s but writes only part of it; 24 rows stay
+  unwritten until its read times out at 220 s. The case checks after that.
+* Shadow 3.3 sends no RST (see the fourth round), so every cut set uses a
+  FIN.
 
 Runs with the same seed are not byte-identical: `mysqld` needs Shadow's
 native preemption (InnoDB spin-waits), which is driven by real CPU time, so
@@ -1725,11 +1766,11 @@ server rather than starting one.
      | --- | --- | --- |
      | Mon | `s3_fault_sweep.py` (position), through `s3_fault_proxy.py` the stage starts; `pull_versions` on 9.7; `hostile_source_test.py` (position and gtid, about 1 min each) and `tls_config_test.py` (position, about 5 min); `hostile_source_pull_test.py` (position, about 5 min, and again with `--storage s3`, cases `position/<case>/s3`); `stuck_storage_recovery_test.py` (position, about 4 min) | ASan; debug |
      | Tue | `disk_fault_sweep.py` (position) and `listener_exhaustion_test.py` (position, about 2 min); `pull_versions` on 8.0; `metadata_tamper_test.py` (position, about 4 min) and `checkpoint_loss_test.py` (position, file storage, about 5 min); `purge_search_tamper_test.py` (gtid, about 2 min); `keyring_test.py` (position, about 4 min) and `pull_two_sided_attack_test.py` (position, about 5 min); `source_reply_test.py` (position, 10 s) | debug (`fsfault` is an `LD_PRELOAD`; ASan must come first; the exhaustion test measures descriptors and memory) |
-     | Wed | `network_fault_test.py` (position, parts fetch and pull; the nightly starts Toxiproxy) and `large_binlog_test.py` (about 20 GB of disk while it runs, removed at the end); `secrets_exposure_test.py` (position, about 2 min) and `listener_command_fuzz_test.py` (position, about 4 min); `rewrite_attack_test.py` (gtid, about 7 min) and `truncated_transaction_test.py` (position, about 3 min, and gtid with `--storage s3`, about 5 min); `resource_exhaustion_test.py` (position, about 5 min); `log_hygiene_test.py` (position, about 6 min); `shadow_test.py` (position, about 65 min, needs the patched Shadow and versitygw in `$WS/shadow/install`, `SHADOW_BIN`) | ASan; debug |
+     | Wed | `network_fault_test.py` (position, parts fetch and pull; the nightly starts Toxiproxy) and `large_binlog_test.py` (about 20 GB of disk while it runs, removed at the end); `secrets_exposure_test.py` (position, about 2 min) and `listener_command_fuzz_test.py` (position, about 4 min); `rewrite_attack_test.py` (gtid, about 7 min) and `truncated_transaction_test.py` (position, about 3 min, and gtid with `--storage s3`, about 5 min); `resource_exhaustion_test.py` (position, about 5 min); `log_hygiene_test.py` (position, about 6 min); `shadow_test.py` (position, about 81 min, needs the patched Shadow and versitygw in `$WS/shadow/install`, `SHADOW_BIN`) | ASan; debug |
      | Thu | `listener_fuzz_test.py` (position and gtid, 600 connections each, `QA_FUZZ_CONNECTIONS`, seed = day of the year) and `source_change_test.py` (position and gtid); `pull_versions` on Percona Server 8.4; `upstream_tls_test.py` (position, about 2 min) and `replica_tamper_test.py` (position, about 4 min); `keyring_test.py` (gtid, about 4 min) | ASan; debug |
      | Fri | `s3_fault_sweep.py` (gtid) and `large_binlog_test.py --storage s3` (position, `binlog_over_4gib` only, about 30 GB of disk while it runs; cases `position/<case>/s3`); `file_security_test.py` (position, about 7 min, with the local S3 server), `s3_upload_tamper_test.py` (position, about 1 min) and `listener_command_fuzz_test.py --tls` (gtid, about 5 min); `truncated_transaction_test.py` (gtid, about 3 min) and `damaged_binlog_consumers_test.py` (position, about 3 min); `stuck_storage_recovery_test.py` (gtid, about 9 min); `pull_soak_test.py` (gtid, `QA_SOAK_SECONDS`, 2 h by default); `source_reply_test.py` (gtid, 10 s) | ASan; debug |
      | Sat | `disk_fault_sweep.py` (gtid) and `pull_load_test.py` (position); `pull_versions` on Percona Server 9.7; `listener_replica_dos_test.py` (gtid, about 5 min); `final_flush_test.py` (position, about 3 min); `hostile_source_pull_test.py --rewrite` (gtid, about 9 min); `resource_exhaustion_test.py` (gtid, about 9 min); `metadata_tamper_test.py` (gtid, about 9 min); `log_hygiene_test.py` (gtid, about 6 min); `clock_test.py` (position, about 35 min) | debug / ASan; debug |
-     | Sun | `network_fault_test.py` (gtid) and `pull_soak_test.py` (position, `QA_SOAK_SECONDS`, 2 h by default); `listener_login_test.py` (position, about 7 min) and `replica_tamper_test.py` (gtid, about 4 min); `truncated_transaction_test.py --rewrite` (gtid, about 5 min) and `damaged_binlog_consumers_test.py` (gtid, about 11 min); `pull_two_sided_attack_test.py` (gtid, about 5 min) and `purge_search_tamper_test.py --storage s3` (gtid, about 22 min); `clock_test.py` (gtid, about 25 min); `shadow_test.py` (gtid, about 65 min) | ASan / debug; debug |
+     | Sun | `network_fault_test.py` (gtid) and `pull_soak_test.py` (position, `QA_SOAK_SECONDS`, 2 h by default); `listener_login_test.py` (position, about 7 min) and `replica_tamper_test.py` (gtid, about 4 min); `truncated_transaction_test.py --rewrite` (gtid, about 5 min) and `damaged_binlog_consumers_test.py` (gtid, about 11 min); `pull_two_sided_attack_test.py` (gtid, about 5 min) and `purge_search_tamper_test.py --storage s3` (gtid, about 22 min); `clock_test.py` (gtid, about 25 min); `shadow_test.py` (gtid, about 81 min) | ASan / debug; debug |
 
      `pull_versions/<series>` runs the replica harnesses of the nightly 8.4
      stage against another MySQL version of `MTR_DISTS`: `upgrade_test.py`,

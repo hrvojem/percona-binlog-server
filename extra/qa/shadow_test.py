@@ -129,7 +129,16 @@ summary):
                storage: it must catch up once the S3 server is back;
   cut_ref, cut_ref_tls  basic, with the relay recording what pull's first
                connection carried, for the cut sets: without TLS
-               (connection.ssl.mode disabled) and with pull's default TLS.
+               (connection.ssl.mode disabled) and with pull's default TLS;
+  replica_cut_ref, s3_cut_ref, enc_s3_cut_ref, fetch_cut_ref  the same
+               recordings of the link between the listener and a replica,
+               between pull and the S3 server (plain and encrypted
+               storage) and of every fetch's connection to the source;
+  fetch        basic with 'fetch' every 15 s (15 to 150 s) instead of
+               pull: every fetch must exit 0 and the last leave the storage
+               equal to the source;
+  enc_half_open, enc_oneway_down  half_open and oneway_down on an
+               encrypted storage, checked through a replica.
 
 Kill sets ('<set>/<offset>us', --kill-points of them per set, picked by
 the seed): pull killed with SIGKILL at a microsecond around an anchor line
@@ -151,16 +160,32 @@ what the kill left in the storage:
                            s3_basic run), plain and encrypted;
   big_kill                 seconds into the 20 MB transaction of the slow
                            case (0 to 80 s after its GTID event);
-  huge_event_kill          seconds into the 9 MiB row event (0 to 20 s).
+  huge_event_kill          seconds into the 9 MiB row event (0 to 20 s);
+  fetch_kill               the fetch running at the fetch run's second
+                           "closed binlog file", killed around it: the
+                           next fetch must repair the storage.
 
-Cut sets ('<set>/<offset>b', --kill-points of them per set): the relay
-closes pull's first connection to the source after exactly <offset> bytes,
-with a FIN (cut_fin) or an RST (cut_rst), without TLS. The offsets come
-from the cut_ref run's recording: the start of each MySQL packet, inside its
-length, its payload, an event's header (inside event_size) and body, the
-middle of the body and its checksum. cut_tls cuts pull's default TLS
-connection inside its records (from cut_ref_tls). pull must reconnect and
-end equal to the source.
+Cut sets ('<set>/<offset>b', or '<set>/<connection><u|d><offset>b' where
+a link has several connections; --kill-points of them per set): a relay
+closes a connection with a FIN after exactly <offset> bytes in one
+direction (Shadow 3.3 sends no RST: shadow/README.md). The offsets come
+from the reference run's recording:
+  cut_fin       pull's first connection to the source, without TLS: the
+                start of each MySQL packet, inside its length, its payload,
+                an event's header (inside event_size) and body, the middle
+                of the body and its checksum;
+  cut_tls       the same connection with pull's default TLS, inside its
+                records;
+  enc_cut       cut_fin on an encrypted storage;
+  replica_cut   the listener's connection to a replica, what it sends;
+  replica_cut_up  the same connection, what the replica sends (handshake
+                response, queries, COM_BINLOG_DUMP);
+  s3_cut, enc_s3_cut  any of pull's requests to the S3 server (one
+                connection each): in the request line, the headers, the
+                body of an upload, or in the response; pull runs under a
+                wrapper that starts it again 5 s after it exits (ticket 98);
+  fetch_cut     one fetch's connection to the source: that fetch may fail.
+pull (or the replica, or the next fetch) must end equal to the source.
 
 GTID mode is rewrite mode, where PBS writes its own binlogs: there the
 storage is compared with the source by its GTIDs instead of byte by byte.
@@ -241,6 +266,27 @@ CASES = {
     # can be told apart) and with it (TLS records)
     "cut_ref": ("basic", {"RECORD_STREAM": "1", "SOURCE_SSL_MODE": "disabled"}),
     "cut_ref_tls": ("basic", {"RECORD_STREAM": "1"}),
+    # the references of the replica and S3 cut sets: the link between the
+    # listener and a replica, and between pull and the S3 server (one
+    # connection per request)
+    "replica_cut_ref": ("basic", {"WITH_REPLICA": "1", "CUT_LINK": "replica",
+                                  "RECORD_STREAM": "1"}),
+    "s3_cut_ref": ("basic", {"S3": "1", "CUT_LINK": "s3",
+                             "RECORD_STREAM": "1"}),
+    "enc_s3_cut_ref": ("basic", {"S3": "1", "ENCRYPT": "1", "CUT_LINK": "s3",
+                                 "RECORD_STREAM": "1"}),
+    # fetch every 15 s instead of pull, and its recording for fetch_cut
+    "fetch": ("fetch", {}),
+    "fetch_cut_ref": ("fetch", {"RECORD_STREAM": "1",
+                                "SOURCE_SSL_MODE": "disabled"}),
+    # an encrypted storage behind a half-open and a one-way silent link
+    "enc_half_open": ("basic", {"PAUSE": "40-250/old", "ENCRYPT": "1",
+                                "CHECK_AT": "300"}),
+    # in GTID mode pull writes the backlog it gets at 160 s only partly
+    # until its read times out at 220 s (ticket 94); replica_check counts
+    # the rows 20 s after CHECK_AT, so they are counted at 235 s
+    "enc_oneway_down": ("basic", {"PAUSE": "40-160/down", "ENCRYPT": "1",
+                                  "CHECK_AT": "215"}),
 }
 
 # kill sets: pull killed with SIGKILL at microseconds around an anchor, a
@@ -278,19 +324,49 @@ KILL_SETS = {
     # the schema, three inserts, the big table, the big insert)
     "big_kill": ("slow", CHECKPOINT, 7, {}, None,
                  {"scenario": "slow", "seconds": range(0, 81, 4)}),
+    # a fetch killed around its rotation (the fetch scenario's second
+    # "closed binlog file"): the next fetch must repair the storage; the
+    # fetch opens its binlog about 55 us before that line and exits about
+    # 60 us after it, so the kill points stay inside
+    "fetch_kill": ("fetch", ROTATION, 2, {}, None,
+                   {"scenario": "fetch", "offsets": range(-40, 21)}),
     "huge_event_kill": ("huge_event", CHECKPOINT, 7,
                         {"BIG_ROW_MB": "9", "BANDWIDTH": "4 Mbit"}, None,
                         {"scenario": "slow", "seconds": range(0, 21)}),
 }
 KILL_OFFSETS = range(-20, 41)
-# cut sets: the relay cuts pull's first connection after a byte offset
-# taken from the cut_ref run's recording (stream.bin)
-# set: (FIN or RST, reference case, environment)
+# cut sets: a relay cuts a connection after a byte offset taken from the
+# reference run's recording (stream.bin.<connection>.<direction>)
+# set: (FIN or RST, reference case, environment, points[, scenario]);
+# Shadow 3.3 sends no RST (shadow/README.md), so every set cuts with a FIN;
+# points "mysql_all": every connection's down stream (one per fetch): points "mysql"
+# (connection 1 down: MySQL packets, events, TLS records), "mysql_up"
+# (connection 1 up: the client's packets) or "http" (every connection, both
+# directions: request line, headers, body; status line, headers)
+REPLICA_CUT = {"WITH_REPLICA": "1", "CUT_LINK": "replica"}
+# pull exits on an S3 error (ticket 98, PBS-176): a wrapper starts it again
+S3_CUT = {"S3": "1", "CUT_LINK": "s3", "PULL_RESTART": "5"}
 CUT_SETS = {
-    "cut_fin": ("fin", "cut_ref", {"SOURCE_SSL_MODE": "disabled"}),
-    "cut_rst": ("rst", "cut_ref", {"SOURCE_SSL_MODE": "disabled"}),
+    "cut_fin": ("fin", "cut_ref", {"SOURCE_SSL_MODE": "disabled"}, "mysql"),
     # pull's default: TLS, cut inside its records
-    "cut_tls": ("fin", "cut_ref_tls", {}),
+    "cut_tls": ("fin", "cut_ref_tls", {}, "mysql"),
+    # the listener's connection to a replica: what it sends, and what the
+    # replica sends (handshake response, queries, COM_BINLOG_DUMP)
+    "replica_cut": ("fin", "replica_cut_ref", REPLICA_CUT, "mysql"),
+    "replica_cut_up": ("fin", "replica_cut_ref",
+                       dict(REPLICA_CUT, CUT_DIR="up"), "mysql_up"),
+    # pull's requests to the S3 server: an upload cut in its body, a
+    # response cut before pull has it all
+    "s3_cut": ("fin", "s3_cut_ref", S3_CUT, "http"),
+    # an encrypted storage: pull's source link and the S3 link
+    "enc_cut": ("fin", "cut_ref", {"SOURCE_SSL_MODE": "disabled",
+                                   "ENCRYPT": "1"}, "mysql"),
+    "enc_s3_cut": ("fin", "enc_s3_cut_ref", dict(S3_CUT, ENCRYPT="1"),
+                   "http"),
+    # one fetch's connection to the source: that fetch may fail, the next
+    # must complete the storage
+    "fetch_cut": ("fin", "fetch_cut_ref", {"SOURCE_SSL_MODE": "disabled"},
+                  "mysql_all", "fetch"),
 }
 
 
@@ -320,6 +396,31 @@ def cut_points(path: Path) -> list:
                            end - 4))
         pos = end
     return sorted(p for p in points if 0 < p < len(data))
+
+
+def http_cut_points(directory: Path) -> list:
+    """(connection, direction, offset) of interest in every recorded
+    connection of an HTTP link: in a request, the request line, the middle
+    of the headers, the first byte of the body, its middle and its last
+    byte; in a response, the status line, the end of the headers and the
+    last byte"""
+    points = set()
+    for path in directory.glob("stream.bin.*.*"):
+        _, _, number, direction = path.name.split(".")
+        data = path.read_bytes()
+        head = data.find(b"\r\n\r\n")
+        if head < 0:
+            continue
+        head += 4
+        if direction == "up":
+            offsets = [1, head // 2]
+            if len(data) > head:
+                offsets += [head, (head + len(data)) // 2, len(data) - 1]
+        else:
+            offsets = [1, head - 1, len(data) - 1]
+        points.update((int(number), direction, offset)
+                      for offset in offsets if 0 < offset < len(data))
+    return sorted(points)
 
 VERDICT = re.compile(r"^-- verdict: (PASS|FAIL) \(shadow exit (-?\d+), "
                      r"storage mismatches (\d+), timestamp check (\d+)"
@@ -494,21 +595,39 @@ def main() -> int:
 
     for cut_set in cut_sets:
         names.remove(cut_set)
-        mode, reference, env = CUT_SETS[cut_set]
+        mode, reference, env, kind, *more = CUT_SETS[cut_set]
+        scenario = more[0] if more else "basic"
+        recorded = args.workdir / reference
         try:
-            offsets = cut_points(args.workdir / reference / "stream.bin")
+            if kind == "http":
+                offsets = http_cut_points(recorded)
+            elif kind == "mysql_all":
+                offsets = [(int(path.name.split(".")[2]), "down", point)
+                           for path in recorded.glob("stream.bin.*.down")
+                           for point in cut_points(path)]
+            else:
+                offsets = [(1, "up" if kind == "mysql_up" else "down", point)
+                           for point in cut_points(recorded / (
+                               "stream.bin.1.up" if kind == "mysql_up"
+                               else "stream.bin.1.down"))]
         except OSError:
             offsets = []
         if not offsets:
             results[cut_set] = {"case": cut_set, "ok": False,
                                 "error": f"no recording of the {reference} "
-                                "run (stream.bin) to place the cuts at"}
+                                "run (stream.bin.*) to place the cuts at"}
             names.append(cut_set)
             continue
-        for offset in pick(offsets, cut_set):
-            name = f"{cut_set}/{offset}b"
-            runs[name] = ("basic", dict(env, CUT=str(offset), CUT_MODE=mode),
-                          f"{cut_set}+{offset}")
+        for number, direction, offset in pick(offsets, cut_set):
+            # cut_fin/1234b; with a connection and direction (HTTP):
+            # s3_cut/8u1000b
+            label = (f"{number}{direction[0]}{offset}"
+                     if kind in ("http", "mysql_all") else str(offset))
+            name = f"{cut_set}/{label}b"
+            runs[name] = (scenario, dict(env, CUT=str(offset), CUT_MODE=mode,
+                                        CUT_CONN=str(number),
+                                        CUT_DIR=direction),
+                          f"{cut_set}+{label}")
             rest.append(name)
             names.append(name)
     for kill_set in kill_sets:
@@ -524,7 +643,7 @@ def main() -> int:
             continue
         seconds = "seconds" in options
         offsets = (list(options["seconds"]) if seconds
-                   else list(KILL_OFFSETS))
+                   else list(options.get("offsets", KILL_OFFSETS)))
         for offset in pick(offsets, kill_set, points, keep=0):
             unit, step = ("s", 1000000) if seconds else ("us", 1)
             name = f"{kill_set}/{offset:+d}{unit}"

@@ -34,7 +34,7 @@ What it gives over the harnesses on real hosts:
 * `shadow_pbs.sh <name> <scenario>`: one simulation; prints a report and a
   verdict, exits 0 on PASS. Scenarios: `basic`, `restart`, `crash`, `lossy`,
   `idle`, `quiet`, `pbskill`, `replica`, `replica_early`, `heartbeat`,
-  `stop`, `slow`, `cron` (see the script's header), and switches for any
+  `stop`, `slow`, `cron`, `fetch` (see the script's header), and switches for any
   scenario: `WITH_REPLICA=1`, `REPLICAS=N`, `REPLICA_KILL_AT`,
   `REPLICA_LOSS` / `REPLICA_LATENCY`, `ENCRYPT=1` (an encrypted storage,
   checked through a replica), `KILL_BASE=restart`, `BANDWIDTH` (the
@@ -53,12 +53,21 @@ What it gives over the harnesses on real hosts:
   `FAILOVER=<s>` with `DB2_FLUSHES`; the scenario `soak` with
   `SOAK_HOURS`; window flags `/down`, `/up`, `/old` (one direction, or
   only the connections opened before the window: half-open); `CUT=<n>`
-  with `CUT_MODE=fin|rst` and `RECORD_STREAM=1`; `SOURCE_SSL_MODE`;
+  with `CUT_LINK=source|replica|s3`, `CUT_DIR=down|up`, `CUT_CONN` and
+  `RECORD_STREAM=1`; `PULL_RESTART=<s>` (`pull` started again after it
+  exits); `SOURCE_SSL_MODE`;
   `S3_BANDWIDTH`; `SAMPLE=1` and `MAX_RSS_MB` (the soak's sampler in any
   scenario); `BIG_ROW_MB` (slow: one row event of that size).
-* Cuts: the relay closes `pull`'s first connection to the source after
-  exactly `CUT` bytes towards `pull`, with a FIN or an RST (`SO_LINGER` 0).
-  `pull` negotiates TLS with the source by default (`preferred`: the
+* Cuts: a relay closes a connection with a FIN after exactly `CUT` bytes
+  in direction `CUT_DIR` (down: from the server) on the link `CUT_LINK`:
+  `pull` to the source (`relay`), a replica to the listener (`rrelay`) or
+  `pull` to the S3 server (`s3relay`, where the AWS client opens one
+  connection per request, so `CUT_CONN` picks the request).
+  `RECORD_STREAM=1` records every connection of that link
+  (`stream.bin.<n>.down` / `.up`). There is no RST: Shadow 3.3 refuses
+  `SO_LINGER` ("Protocol not available") and its TCP never sends an RST
+  (it handles a received one), so `CUT_MODE=rst` logs that and sends a
+  FIN. `pull` negotiates TLS with the source by default (`preferred`: the
   source's auto-generated certificates are not checked, so Shadow's clock
   does not matter), which hides the packets; with `SOURCE_SSL_MODE=disabled`
   the recorded stream (`stream.bin`) shows MySQL packets and events, and
@@ -66,6 +75,10 @@ What it gives over the harnesses on real hosts:
 * With `PAUSE`, a client counts the source's Binlog Dump threads 5 s before
   the first window ends (`dump_threads.txt`): a connection `pull` gave up on
   must not keep a second one.
+* `fetch`: a separate Shadow process per `fetch` (every `FETCH_EVERY`
+  seconds), each with its own configuration and log (`fetch<i>.log`), so a
+  kill (`PBS_KILL_US`) hits one `fetch` and a cut one `fetch`'s connection;
+  a wrapper records each exit (`fetch.txt`).
 * `FAILOVER`: a second source `db2` (its own server UUID, a GTID replica of
   `db` that writes its own binlogs) on the source's network node. At that
   second a client on the `client` host makes a planned switchover: `db`

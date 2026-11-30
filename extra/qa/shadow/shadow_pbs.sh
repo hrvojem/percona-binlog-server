@@ -52,6 +52,16 @@
 #                               for CRON_HOURS (default 3) of inserts every 5
 #                               minutes, the source restarted every hour: a
 #                               fetch may fail only while the source is down
+#             fetch           - basic with 'fetch' instead of 'pull':
+#                               a separate fetch every FETCH_EVERY (default
+#                               15) s from 15 s to 150 s, each with its own
+#                               log (fetch<i>.log, joined into binsrv.log
+#                               afterwards); with PBS_KILL_US the fetch
+#                               running then is killed (SIGKILL), with CUT
+#                               one fetch's connection is cut (CUT_CONN is
+#                               the relay's connection, one per fetch): that
+#                               fetch may fail, every other must exit 0 and
+#                               the storage end equal to the source
 # switches for any scenario:
 #   WITH_REPLICA=1  a replica of pull (as in 'replica'), judged by its rows
 #   REPLICAS=N      N replicas (hosts replica, replica2, ...)
@@ -78,7 +88,20 @@
 #                   once n bytes went to pull, with CUT_MODE fin (default)
 #                   or rst; pull must reconnect and end equal to the source
 #   RECORD_STREAM=1 the relay writes what that connection carried to pull
-#                   to stream.bin (shadow_test.py places the cuts with it)
+#                   to stream.bin (shadow_test.py places the cuts with it),
+#                   and every connection to stream.bin.<n>.down / .up
+#   CUT_LINK=source|replica|s3  the link CUT and RECORD_STREAM apply to:
+#                   pull to the source (host 'relay', the default), the
+#                   replica to pull's listener ('rrelay'; down is towards
+#                   the replica), pull to the S3 server ('s3relay'; down is
+#                   towards pull)
+#   CUT_DIR=down|up the direction whose bytes CUT counts (default down)
+#   CUT_CONN=<n>    the connection the relay cuts (default 1)
+#   PULL_RESTART=<s>  pull runs under a wrapper that starts it again <s>
+#                   seconds after it exits (an S3 error ends pull: ticket
+#                   98, PBS-176); each exit goes to pull_exits.txt, each
+#                   run's log to binsrv.log.<n>; the storage must still end
+#                   equal to the source
 #   SOURCE_SSL_MODE connection.ssl.mode of pull (default: PBS's, preferred,
 #                   which negotiates TLS with the source)
 #   REPLICA_PAUSE=<start>-<end>[,...]  the same between the replicas and
@@ -154,7 +177,21 @@ S3_DOWN=${S3_DOWN:-20}
 S3_BANDWIDTH=${S3_BANDWIDTH:-1 Gbit}
 CUT=${CUT:-}
 CUT_MODE=${CUT_MODE:-fin}
+CUT_LINK=${CUT_LINK:-source}
+CUT_DIR=${CUT_DIR:-down}
+CUT_CONN=${CUT_CONN:-1}
+PULL_RESTART=${PULL_RESTART:-}
 RECORD_STREAM=${RECORD_STREAM:-}
+# the relay host of the cut link, and the cut switches per link
+CUT_HOST=relay
+[ "$CUT_LINK" = replica ] && CUT_HOST=rrelay
+[ "$CUT_LINK" = s3 ] && CUT_HOST=s3relay
+SOURCE_CUT="" REPLICA_CUT="" S3_CUT=""
+case $CUT_LINK in
+  replica) REPLICA_CUT=$CUT$RECORD_STREAM ;;
+  s3) S3_CUT=$CUT$RECORD_STREAM ;;
+  *) SOURCE_CUT=$CUT$RECORD_STREAM ;;
+esac
 SAMPLE=${SAMPLE:-}
 [ "$SCENARIO" = soak ] && SAMPLE=1
 # dynamically linked: Shadow runs no static binaries (README.md)
@@ -197,7 +234,7 @@ case $SCENARIO in
   # past the read timeout (60 s) after the last transaction: in GTID mode
   # the closing ROTATE does not make PBS write it (ticket 94), the reconnect
   # does
-  basic) STOP=${STOP:-180} ;;
+  basic|fetch) STOP=${STOP:-180} ;;
   quiet) STOP=${STOP:-120} ;;
   restart) STOP=${STOP:-180} ;;
   idle) STOP=${STOP:-3700} ;;
@@ -258,7 +295,7 @@ KEYS
 fi
 # pull reaches the source, and the S3 server, directly or through a relay
 SOURCE_HOST=db
-[ -n "$PAUSE$FAILOVER$CUT$RECORD_STREAM" ] && SOURCE_HOST=relay
+[ -n "$PAUSE$FAILOVER$SOURCE_CUT" ] && SOURCE_HOST=relay
 # FAILOVER: the current primary, read by the relay for every new connection
 # and by the workload for every statement
 echo db > "$E/primary"
@@ -267,7 +304,7 @@ echo db > "$E/primary"
 if [ -n "$S3" ]; then
   mkdir -p "$E/s3data/pbs" "$E/s3meta"
   S3_HOST=s3
-  [ -n "$S3_PAUSE" ] && S3_HOST=s3relay
+  [ -n "$S3_PAUSE$S3_CUT" ] && S3_HOST=s3relay
   STORAGE_URI="http://shadowkey:shadowsecret@$S3_HOST:9000/pbs/vault"
   STORE=$E/s3data/pbs/vault
   # its own buffer directory: runs side by side share the real /tmp
@@ -326,7 +363,7 @@ case $SCENARIO in
     [ -n "${BIG_ROW_MB:-}" ] && BIG='$M -e "CREATE TABLE w.big (id INT AUTO_INCREMENT PRIMARY KEY, v LONGBLOB); INSERT INTO w.big (v) SELECT REPEAT(CHAR(120), '"$BIG_ROW_MB"' * 1048576)"' ;;
   cron) ROUNDS=$((CRON_HOURS * 12)); SLEEP=300 ;;
   soak) ROUNDS=$((SOAK_HOURS * 360)); SLEEP=10 ;;
-  basic|restart|lossy|pbskill|replica|replica_early|heartbeat|stop) ROUNDS=30 ;;
+  basic|restart|lossy|pbskill|replica|replica_early|heartbeat|stop|fetch) ROUNDS=30 ;;
   quiet) ROUNDS=30; FINAL_FLUSH="" ;;
   idle) ROUNDS=5 ;;
   # ends with a rotation and then writes nothing until the source is killed
@@ -426,7 +463,7 @@ fi
 CHECK_AT=${CHECK_AT:-150}
 # the replicas reach pull's listener directly or through a relay
 LISTENER_HOST=pbs
-[ -n "$REPLICA_PAUSE" ] && LISTENER_HOST=rrelay
+[ -n "$REPLICA_PAUSE$REPLICA_CUT" ] && LISTENER_HOST=rrelay
 cat > "$E/replica_setup.sh" <<SH
 #!/bin/bash
 for h in $RHOSTS; do
@@ -583,6 +620,78 @@ SH
       args: [\"$E/pull_wrap.sh\"]
       start_time: 10s
       expected_final_state: $([ -n "$FAILOVER" ] && echo running || echo "{exited: 0}")"
+elif [ -n "$PULL_RESTART" ]; then
+  # simulated time starts at 2000-01-01 00:00:00 UTC (946684800); a new
+  # pull truncates binsrv.log, so each run's log is kept
+  cat > "$E/pull_wrap.sh" <<SH
+#!/bin/bash
+export AWS_EC2_METADATA_DISABLED=true
+i=0
+while :; do
+  "$PBS" pull "$E/binsrv.json"
+  rc=\$?
+  i=\$((i + 1))
+  echo "pull exit \$rc at \$(( \$(date +%s) - 946684800 )) s" >> "$E/pull_exits.txt"
+  cp "$E/binsrv.log" "$E/binsrv.log.\$i"
+  sleep $PULL_RESTART
+done
+SH
+  PBS_PROCESSES="    - path: /bin/bash
+      args: [\"$E/pull_wrap.sh\"]
+      start_time: 10s
+      expected_final_state: running"
+elif [ "$SCENARIO" = fetch ]; then
+  # one process per fetch, each with its own configuration and log; a
+  # wrapper records each exit (fetch.txt) and exits 0, so a fetch that fails
+  # on a cut does not fail the simulation; the killed one replaces the
+  # wrapper (exec), so it starts as late as the others and Shadow's SIGKILL
+  # reaches it (a fetch lives about 120 us of simulated time)
+  cat > "$E/fetch_one.sh" <<SH
+#!/bin/bash
+export AWS_EC2_METADATA_DISABLED=true
+[ "\${2:-}" = exec ] && exec "$PBS" fetch "$E/binsrv.f\$1.json" > /dev/null 2>&1
+"$PBS" fetch "$E/binsrv.f\$1.json" > /dev/null 2>&1
+rc=\$?
+echo "fetch \$1 at \$(( \$(date +%s) - 946684800 )) s exit \$rc" >> "$E/fetch.txt"
+exit 0
+SH
+  PBS_PROCESSES=""
+  FETCH_EVERY=${FETCH_EVERY:-15}
+  i=0
+  for t in $(seq "$FETCH_EVERY" "$FETCH_EVERY" 150); do
+    i=$((i + 1))
+    sed "s|$E/binsrv.log|$E/fetch$i.log|" "$E/binsrv.json" > "$E/binsrv.f$i.json"
+    if [ -n "${PBS_KILL_US:-}" ] && [ "$PBS_KILL_US" -ge $((t * 1000000)) ] &&
+       [ "$PBS_KILL_US" -lt $(((t + FETCH_EVERY) * 1000000)) ]; then
+      echo "fetch $i at $t s killed at $PBS_KILL_US us" >> "$E/fetch_killed.txt"
+      PBS_PROCESSES+="    - path: /bin/bash
+      args: [\"$E/fetch_one.sh\", \"$i\", \"exec\"]
+      start_time: ${t}s
+      shutdown_time: $PBS_KILL_US us
+      shutdown_signal: SIGKILL
+      expected_final_state: {signaled: SIGKILL}
+    - path: /bin/bash
+      args: [\"$E/kill_snapshot.sh\"]
+      start_time: $((PBS_KILL_US + 500000)) us
+      expected_final_state: {exited: 0}
+"
+    else
+      PBS_PROCESSES+="    - path: /bin/bash
+      args: [\"$E/fetch_one.sh\", \"$i\"]
+      start_time: ${t}s
+      expected_final_state: {exited: 0}
+"
+    fi
+  done
+  PBS_PROCESSES=${PBS_PROCESSES%$'\n'}
+  # what the killed fetch left in the storage, before the next one repairs it
+  cat > "$E/kill_snapshot.sh" <<SH
+#!/bin/bash
+cd "$STORE" || exit 0
+cp -a "$STORE" "$E/kill_copy"
+for f in \$(ls | sort); do echo "\$f \$(stat -c %s "\$f")"; done > "$E/kill_snapshot.txt"
+echo "index: \$(tr '\\n' ' ' < binlog.index 2>/dev/null)" >> "$E/kill_snapshot.txt"
+SH
 elif [ -n "${PBS_KILL_US:-}" ]; then
   PBS_PROCESSES="$PBS_PROCESS
       start_time: 10s
@@ -754,12 +863,12 @@ relay_host() {  # <host> <network node> <listen port> <server> <port> <windows> 
       expected_final_state: running
 "
 }
-relay_env=""
-[ -n "$CUT" ] && relay_env="RELAY_CUT: \"$CUT\", RELAY_CUT_MODE: \"$CUT_MODE\""
-[ -n "$RECORD_STREAM" ] && relay_env="${relay_env:+$relay_env, }RELAY_RECORD: \"$E/stream.bin\""
-[ -n "$PAUSE$FAILOVER$CUT$RECORD_STREAM" ] && relay_host relay 0 3306 "$([ -n "$FAILOVER" ] && echo "@$E/primary" || echo db)" 3306 "$PAUSE" "$relay_env"
-[ -n "$REPLICA_PAUSE" ] && relay_host rrelay 2 3307 pbs 3307 "$REPLICA_PAUSE"
-[ -n "$S3_PAUSE" ] && relay_host s3relay 0 9000 s3 9000 "$S3_PAUSE"
+cut_env=""
+[ -n "$CUT" ] && cut_env="RELAY_CUT: \"$CUT\", RELAY_CUT_MODE: \"$CUT_MODE\", RELAY_CUT_DIR: \"$CUT_DIR\", RELAY_CUT_CONN: \"$CUT_CONN\""
+[ -n "$RECORD_STREAM" ] && cut_env="${cut_env:+$cut_env, }RELAY_RECORD: \"$E/stream.bin\""
+[ -n "$PAUSE$FAILOVER$SOURCE_CUT" ] && relay_host relay 0 3306 "$([ -n "$FAILOVER" ] && echo "@$E/primary" || echo db)" 3306 "$PAUSE" "$([ -n "$SOURCE_CUT" ] && echo "$cut_env")"
+[ -n "$REPLICA_PAUSE$REPLICA_CUT" ] && relay_host rrelay 2 3307 pbs 3307 "$REPLICA_PAUSE" "$([ -n "$REPLICA_CUT" ] && echo "$cut_env")"
+[ -n "$S3_PAUSE$S3_CUT" ] && relay_host s3relay 0 9000 s3 9000 "$S3_PAUSE" "$([ -n "$S3_CUT" ] && echo "$cut_env")"
 if [ -n "$S3" ]; then
   # --disableotmp: an object is published with linkat() through
   # /proc/self/fd otherwise, which under Shadow names the native process's
@@ -936,6 +1045,10 @@ fi
 timeout "${WALL:-1500}" "$SHADOW" --data-directory "$E/shadow.data" "$E/shadow.yaml" > "$E/shadow.log" 2>&1
 code=$?
 [ -n "${SAMPLER:-}" ] && kill "$SAMPLER" 2>/dev/null
+# fetch: the logs of all fetches, in order, are what the checks read
+if [ "$SCENARIO" = fetch ]; then
+  for f in $(ls "$E"/fetch*.log 2>/dev/null | sort -V); do cat "$f"; done > "$E/binsrv.log"
+fi
 echo "== $NAME ($SCENARIO, $MODE, seed $SEED): shadow exit $code after $(( $(date +%s) - started )) s wall time for $STOP s simulated"
 echo "-- workload stdout:"; cat "$E"/shadow.data/hosts/client/bash.*.stdout 2>/dev/null | grep -E "done|COUNT|^[0-9]" | tail -6
 echo "-- workload stderr (last 5):"; cat "$E"/shadow.data/hosts/client/bash.*.stderr 2>/dev/null | grep -v "password on the command line" | tail -5
@@ -1052,6 +1165,23 @@ if [ -n "${PBS_KILL_US:-}" ]; then
     verdict=FAIL; extra="$extra, keystream reused: FAIL"
   fi
 fi
+if [ "$SCENARIO" = fetch ]; then
+  # with CUT one fetch may fail (its connection was cut); the last must
+  # succeed, so the storage is complete
+  echo "-- fetch runs: $(tr '\n' '|' < "$E/fetch.txt" 2>/dev/null)"
+  [ -e "$E/fetch_killed.txt" ] && echo "-- $(cat "$E/fetch_killed.txt")"
+  runs=$(grep -c . "$E/fetch.txt" 2>/dev/null)
+  failed=$(awk '$NF != 0' "$E/fetch.txt" 2>/dev/null | grep -c .)
+  last_rc=$(sort -k2 -n "$E/fetch.txt" 2>/dev/null | tail -1 | awk '{print $NF}')
+  allowed=$([ -n "$CUT" ] && echo 1 || echo 0)
+  fetch_ok=$([ "${failed:-0}" -le "$allowed" ] && [ "$last_rc" = 0 ] && echo ok || echo FAIL)
+  for f in $(ls "$E"/fetch*.log 2>/dev/null | sort -V); do
+    err=$(grep -E '\[ *(error|fatal)\]' "$f" | tail -1 | cut -c1-200)
+    [ -n "$err" ] && echo "  $(basename "$f"): $err"
+  done
+  extra="$extra, fetch runs ${runs:-0}, failed ${failed:-0} (allowed $allowed), last exit ${last_rc:-none}: $fetch_ok"
+  [ "$fetch_ok" = ok ] || verdict=FAIL
+fi
 if [ "$SCENARIO" = cron ]; then
   # a fetch may fail only while the source restarts (within 60 s of a full
   # hour); the last one must succeed
@@ -1088,11 +1218,22 @@ if [ -n "$PAUSE$REPLICA_PAUSE$S3_PAUSE" ]; then
     grep -E "pause window|cannot" "$E"/shadow.data/hosts/$h/*.stdout | head -4 | sed 's/^/    /'
   done
   echo "-- pull connections to the source: $(grep -c 'established connection to mysql' "$E/binsrv.log" 2>/dev/null)"
-  grep -E " cut after " "$E"/shadow.data/hosts/relay/*.stdout 2>/dev/null | sed 's/^/  /'
+  grep -E " cut after " "$E"/shadow.data/hosts/$CUT_HOST/*.stdout 2>/dev/null | sed 's/^/  /'
 fi
-if [ -n "$CUT$RECORD_STREAM" ] && [ -z "$PAUSE" ]; then
-  echo "-- relay: $(grep -hE "cut after|closed after" "$E"/shadow.data/hosts/relay/*.stdout 2>/dev/null | head -3 | tr '\n' '|')"
+if [ -n "$CUT$RECORD_STREAM" ] && [ -z "$PAUSE$REPLICA_PAUSE$S3_PAUSE" ]; then
+  echo "-- $CUT_HOST: $(grep -hE "cut after|closed after" "$E"/shadow.data/hosts/$CUT_HOST/*.stdout 2>/dev/null | head -4 | tr '\n' '|')"
   echo "-- pull connections to the source: $(grep -c 'established connection to mysql' "$E/binsrv.log" 2>/dev/null)"
+fi
+if [ -n "$PULL_RESTART" ]; then
+  # informational: an exit after an S3 error is ticket 98; the storage
+  # checks above judge whether the restarted pull recovered
+  exits=$(grep -c . "$E/pull_exits.txt" 2>/dev/null)
+  echo "-- pull exits: ${exits:-0} $(tr '\n' '|' < "$E/pull_exits.txt" 2>/dev/null)"
+  for f in "$E"/binsrv.log.*; do
+    [ -e "$f" ] || continue
+    echo "  $(basename "$f"): $(grep -E '\[ *error\]' "$f" | tail -1 | cut -c1-220)"
+  done
+  extra="$extra, pull exits ${exits:-0}"
 fi
 if [ -n "$DUMP_PROCESS" ]; then
   # a connection pull gave up on must not keep a dump thread on the source

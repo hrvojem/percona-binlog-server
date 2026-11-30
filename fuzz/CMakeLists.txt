@@ -39,6 +39,7 @@ target_link_libraries(listener_packet_fuzzer
     binsrv::lib_opensslpp
     binsrv::lib_util
     Boost::headers
+    Boost::regex
     MySQL::client
 )
 target_link_options(listener_packet_fuzzer PRIVATE ${fuzzer_link_options})

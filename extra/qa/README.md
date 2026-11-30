@@ -489,6 +489,10 @@ authentication", so the first reply tells whether a name is the replication
 user (ticket 67, PBS-142). `long_statement` logs in and sends `SET` followed by 1,000
 to 1,000,000 spaces: at 100,000 `pull` ends with a segmentation fault, in the
 debug and the release build (ticket 72, PBS-140). Both fail on 2026-11-16.
+Since upstream `a95936c` / `dd29e75` (PBS-140: the listener matches with
+Boost.Regex, which keeps its backtracking state on the heap)
+`long_statement` passes: every length up to 1,000,000 spaces gets an
+error and `pull` stays up (2026-11-30, position mode).
 
 Three more cases (`--cases` selects some; `long_statement` stays last, as it
 ends `pull`):
@@ -526,7 +530,10 @@ failures are new: one COM_QUERY of 16 MB keeps every client waiting for 25 s
 1,000 ns makes an idle dump send and log thousands of heartbeats a second
 (ticket 75, PBS-155). The other nine are ticket 72 (PBS-140) again, with other statements: any
 run of 40,000 or more characters that one of the handshake patterns matches
-ends `pull`; they run last (`--no-long-runs` leaves them out).
+ends `pull`; they run last (`--no-long-runs` leaves them out). Since
+upstream `dd29e75` (PBS-140) and `6ce888c` (PBS-155) all 43 cases pass
+(2026-11-30, position mode): the long runs get an answer and the 1 ns and
+1,000 ns heartbeat periods no longer flood the dump.
 
 With `--tls` (2026-11-16) `pull` gets the MTR certificate and every login
 and command goes inside TLS; five cases are added: MySQL frames split

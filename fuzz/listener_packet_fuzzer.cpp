@@ -32,9 +32,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
-#include <regex>
 #include <string>
 #include <vector>
+
+#include <boost/regex.hpp>
 
 #include "minimysql/connection_context.hpp"
 #include "minimysql/handshake_query_patterns.hpp"
@@ -65,16 +66,17 @@ struct server_key {
 }
 
 // the listener's regular expressions, as network_service.cpp compiles them
-[[nodiscard]] const std::vector<std::regex> &get_query_patterns() {
-  static const std::vector<std::regex> patterns{
-      std::regex{std::string{minimysql::heartbeat_period_query_pattern},
-                 std::regex::icase},
-      std::regex{std::string{minimysql::set_names_query_pattern},
-                 std::regex::icase},
-      std::regex{std::string{minimysql::slave_uuid_query_pattern},
-                 std::regex::icase},
-      std::regex{std::string{minimysql::replica_uuid_query_pattern},
-                 std::regex::icase}};
+// (Boost.Regex since PBS-140)
+[[nodiscard]] const std::vector<boost::regex> &get_query_patterns() {
+  static const std::vector<boost::regex> patterns{
+      boost::regex{std::string{minimysql::heartbeat_period_query_pattern},
+                   boost::regex::icase},
+      boost::regex{std::string{minimysql::set_names_query_pattern},
+                   boost::regex::icase},
+      boost::regex{std::string{minimysql::slave_uuid_query_pattern},
+                   boost::regex::icase},
+      boost::regex{std::string{minimysql::replica_uuid_query_pattern},
+                   boost::regex::icase}};
   return patterns;
 }
 
@@ -113,10 +115,16 @@ private:
 };
 
 void run_query(const std::string &statement) {
-  std::smatch match{};
+  boost::smatch match{};
   for (const auto &pattern : get_query_patterns()) {
-    if (!std::regex_search(statement, match, pattern)) {
-      continue;
+    // the listener treats a boost::regex_error (Boost's own complexity
+    // limits) as "not a handshake statement"
+    try {
+      if (!boost::regex_search(statement, match, pattern)) {
+        continue;
+      }
+    } catch (const boost::regex_error &) {
+      return;
     }
     if (match.size() > 1U && match[1].matched) {
       // the heartbeat period, parsed as the listener does

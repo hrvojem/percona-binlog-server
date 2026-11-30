@@ -83,7 +83,7 @@ option(WITH_PROPERTY_TESTS "Build Hegel property-based tests (downloads hegel-cp
 # -fsanitize=fuzzer-no-link,address,undefined
 option(WITH_FUZZERS "Build libFuzzer targets (Clang only)" OFF)
 
-find_package(Boost 1.90.0 EXACT REQUIRED COMPONENTS url json asio)
+find_package(Boost 1.90.0 EXACT REQUIRED COMPONENTS url json asio regex)
 
 find_package(MySQL REQUIRED)
 
@@ -821,7 +821,7 @@ target_link_libraries(binlog_server
     binsrv::lib_events
     binsrv::lib_models
     binsrv::lib_opensslpp
-    Boost::headers Boost::json Boost::url Boost::asio
+    Boost::headers Boost::json Boost::url Boost::asio Boost::regex
     aws-cpp-sdk-s3-crt
     OpenSSL::Crypto OpenSSL::SSL
 )

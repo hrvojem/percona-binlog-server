@@ -1579,8 +1579,10 @@ needs Toxiproxy).
 and, while the source keeps writing, stops and restarts `pull`:
 `term_idle` (SIGTERM while caught up, rows written while it is down),
 `kill_idle`, `kill_while_writing` (a stream of rows and rotations),
-`kill_mid_big_event` (as soon as part of an 8 MB row is stored; the case
-fails if the kill missed the event), `down_with_rotations` (three FLUSH
+`kill_mid_big_event` (as soon as part of an 8 MB row is stored; a kill
+that missed the event, because the whole event was stored between two
+polls, as on 2026-11-30, is tried again up to 3 times and the case fails
+only if every kill missed, with `not_exercised`), `down_with_rotations` (three FLUSH
 BINARY LOGS, rows and two more, so the source has binlogs without
 transactions: before `rewrite` mode became mandatory the GTID-mode resume of
 `pull` lost those, ticket 14, PBS-80, which the replica must not notice), `kill_during_replica_catchup` (100 rows

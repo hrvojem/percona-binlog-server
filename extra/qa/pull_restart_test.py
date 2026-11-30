@@ -26,8 +26,10 @@ keeps writing, and 'pull' is stopped and started again:
   kill_while_writing           SIGKILL during a stream of rows and binlog
                                rotations, restarted at once;
   kill_mid_big_event           SIGKILL while an 8 MB row is being received
-                               (as soon as part of it is stored; the case
-                               fails if the kill came outside the event);
+                               (as soon as part of it is stored); when the
+                               whole event was stored before the kill, the
+                               case runs again, up to MISS_TRIES times, and
+                               fails only if every kill missed the event;
   down_with_rotations          SIGKILL, then on the source FLUSH BINARY LOGS
                                three times, rows, and two more rotations
                                (binlogs without transactions);
@@ -72,6 +74,9 @@ import pull_replica_test as replication  # noqa: E402
 
 REPLICA_NET_TIMEOUT = 8
 TERM_SECONDS = 60
+# tries of kill_mid_big_event: the storage is polled every 2 ms, and now and
+# then the whole 8 MiB event is stored between two polls (2026-11-30)
+MISS_TRIES = 3
 CASES = ["term_idle", "kill_idle", "kill_while_writing", "kill_mid_big_event",
          "down_with_rotations", "kill_during_replica_catchup", "flapping"]
 
@@ -181,6 +186,35 @@ def run_case(name, source, replica, binsrv, pull: Pull) -> dict:
     return {}
 
 
+def run_attempt(name, source, replica, binsrv, pull: Pull,
+                gtid_mode: bool) -> dict:
+    """Runs case 'name' once and checks the replica's recovery."""
+    result = {"case": name}
+    try:
+        before = faults.disconnects(replica)
+        result.update(run_case(name, source, replica, binsrv, pull))
+        took = faults.catch_up(source, replica, gtid_mode)
+        state = faults.replica_state(replica)
+        state["disconnects"] -= before
+        result.update({
+            "catch_up_seconds": None if took is None else round(took, 1),
+            **state, "pull_alive": pull.alive()})
+        if pull.term_exit is not None:
+            result["term_exit"] = pull.term_exit
+        result["recovered"] = (took is not None and
+                               state["disconnects"] > 0 and
+                               state["io_state"] == "ON" and
+                               not state["applier_errors"] and
+                               pull.alive() and
+                               pull.term_exit in (None, 0))
+        result["ok"] = (result["recovered"] and
+                        result.get("inside_event", True))
+    except Exception as error:  # reported as the case's failure
+        result.update({"error": harness.describe_failure(error, 600),
+                       "ok": False})
+    return result
+
+
 def run(args) -> list:
     work = args.workdir
     gtid_mode = args.mode == "gtid"
@@ -215,35 +249,31 @@ def run(args) -> list:
         print(json.dumps(results[-1]), flush=True)
         wanted = args.cases.split(",") if args.cases else CASES
         for name in wanted:
-            result = {"case": name}
-            try:
-                before = faults.disconnects(replica)
-                result.update(run_case(name, source, replica, binsrv, pull))
-                took = faults.catch_up(source, replica, gtid_mode)
-                state = faults.replica_state(replica)
-                state["disconnects"] -= before
-                result.update({
-                    "catch_up_seconds": None if took is None else
-                    round(took, 1),
-                    **state, "pull_alive": pull.alive()})
-                if pull.term_exit is not None:
-                    result["term_exit"] = pull.term_exit
-                result["ok"] = (took is not None and
-                                state["disconnects"] > 0 and
-                                state["io_state"] == "ON" and
-                                not state["applier_errors"] and
-                                pull.alive() and
-                                pull.term_exit in (None, 0) and
-                                result.get("inside_event", True))
-            except Exception as error:  # reported as the case's failure
-                result.update({"error": harness.describe_failure(error, 600),
-                               "ok": False})
+            missed = []
+            while True:
+                result = run_attempt(name, source, replica, binsrv, pull,
+                                     gtid_mode)
+                if not pull.alive():
+                    pull.restart()
+                # a kill outside the event recovered but tested nothing:
+                # try again (every try must still recover)
+                if (result.get("recovered") and
+                        not result.get("inside_event", True) and
+                        len(missed) + 1 < MISS_TRIES):
+                    missed.append(result["stored_at_kill"])
+                    continue
+                break
+            if missed:
+                # the earlier tries; stored_at_kill is the last one's
+                result["tries"] = len(missed) + 1
+                result["missed_stored_at_kill"] = missed
+            if result.get("recovered") and \
+                    not result.get("inside_event", True):
+                result["not_exercised"] = True
             if not result["ok"]:
                 result["pull_log"] = binsrv.log_tail(8)[-1500:]
             results.append(result)
             print(json.dumps(result), flush=True)
-            if not pull.alive():
-                pull.restart()
     finally:
         if pull is not None and pull.alive():
             pull.process.terminate()

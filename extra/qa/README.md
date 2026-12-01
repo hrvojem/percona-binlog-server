@@ -1022,7 +1022,14 @@ are dropped. What fails:
   it is stored twice, two swapped transactions are stored swapped, and
   edits of `added_gtids` / `previous_gtids` in the last binlog's metadata
   make `fetch` skip transactions for good or store them again, with exit 0
-  (ticket 81 (PBS-147); without rewrite a position check refuses these);
+  (ticket 81 (PBS-147); without rewrite a position check refuses these).
+  Since upstream `b626301` (PBS-180, 2026-12-01) `source_gtid_twice`
+  passes: the repeated transaction also repeats its `sequence_number`,
+  which `fetch` now refuses ("remote sequence_number does not increase
+  within the remote binlog file", exit 1), and the next honest `fetch`
+  completes the storage. GTIDs are still not compared, so a copy with a
+  new `sequence_number` would be stored (from the code); the swapped and
+  other-UUID cases still fail;
 - a `transaction_length` lowered on the way: `fetch` exits 1, but GTID and
   BEGIN are stored and the GTID recorded; the next `fetch` exits 0 without
   the rows, and a MySQL 8.4 replica of `pull` aborts (ticket 82, PBS-148);

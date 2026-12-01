@@ -85,6 +85,7 @@
 #include "binsrv/events/protocol_traits_fwd.hpp"
 #include "binsrv/events/reader_context.hpp"
 #include "binsrv/events/rewriter.hpp"
+#include "binsrv/events/transaction_dependency_translator.hpp"
 
 #include "util/byte_span_fwd.hpp"
 #include "util/byte_span_inserters.hpp"
@@ -497,15 +498,22 @@ BOOST_AUTO_TEST_CASE(RewriterRenumbersTransactionsSafely) {
 
     std::size_t local_file{0U};
     std::uint64_t offset{magic_size};
-    seq_no_t last_local_sequence_number{0U};
+    // driven as collector_context does (PBS-180): a new local binlog at
+    // 'rewrite.file_size', a new remote binlog when the source rotates
+    events::transaction_dependency_translator translator;
+    translator.continue_from(0U);
     std::uint64_t event_seed{0U};
     for (std::size_t index{0U}; index < std::size(transactions); ++index) {
       const auto &transaction{transactions[index]};
       const auto label{"transaction " + std::to_string(index + 1U) + ": "};
+      if (index != 0U &&
+          transaction.source_binlog != transactions[index - 1U].source_binlog) {
+        translator.start_remote_binlog();
+      }
       if (offset >= file_size) {
         ++local_file;
         offset = magic_size;
-        last_local_sequence_number = 0U;
+        translator.start_local_binlog();
       }
       const auto transaction_start{offset};
 
@@ -515,8 +523,8 @@ BOOST_AUTO_TEST_CASE(RewriterRenumbersTransactionsSafely) {
           context, util::const_byte_span{gtid_source}};
       events::event_storage gtid_buffer;
       [[maybe_unused]] const events::event_view gtid_rewritten_v{
-          events::rewriter::rewrite(last_local_sequence_number, gtid_source_v,
-                                    gtid_buffer, offset)};
+          events::rewriter::rewrite(translator, gtid_source_v, gtid_buffer,
+                                    offset)};
       const events::event_view gtid_parsed_v{
           context, util::const_byte_span{gtid_buffer}};
       require_relocated(gtid_parsed_v, offset, label + "GTID event: ");
@@ -560,7 +568,6 @@ BOOST_AUTO_TEST_CASE(RewriterRenumbersTransactionsSafely) {
                                  .get_transaction_length_raw();
       }
       offset += gtid_parsed_v.get_total_size();
-      last_local_sequence_number = new_sequence_number;
 
       // the other events of the transaction
       for (std::size_t event_index{0U};
@@ -573,8 +580,8 @@ BOOST_AUTO_TEST_CASE(RewriterRenumbersTransactionsSafely) {
                                           util::const_byte_span{source}};
         events::event_storage buffer;
         [[maybe_unused]] const events::event_view rewritten_v{
-            events::rewriter::rewrite(last_local_sequence_number, source_v,
-                                      buffer, offset)};
+            events::rewriter::rewrite(translator, source_v, buffer,
+                                      offset)};
         const events::event_view parsed_v{context,
                                           util::const_byte_span{buffer}};
         require_relocated(parsed_v, offset, event_label);
@@ -650,9 +657,10 @@ BOOST_AUTO_TEST_CASE(RewriterLimitsOfTransactionLengthAndLogicalClock) {
     const auto source{make_gtid_event(alone)};
     const events::event_view source_v{context, util::const_byte_span{source}};
     events::event_storage buffer;
+    events::transaction_dependency_translator translator;
     BOOST_TEST_INFO("tagged " << tagged);
     BOOST_CHECK_NO_THROW(static_cast<void>(
-        events::rewriter::rewrite(0U, source_v, buffer, magic_size)));
+        events::rewriter::rewrite(translator, source_v, buffer, magic_size)));
 
     auto invalid{alone};
     invalid.sequence_number = 2U;
@@ -661,9 +669,11 @@ BOOST_AUTO_TEST_CASE(RewriterLimitsOfTransactionLengthAndLogicalClock) {
     const events::event_view invalid_v{context,
                                        util::const_byte_span{invalid_source}};
     events::event_storage invalid_buffer;
+    events::transaction_dependency_translator invalid_translator;
     BOOST_TEST_INFO("tagged " << tagged);
     BOOST_CHECK_THROW(static_cast<void>(events::rewriter::rewrite(
-                          0U, invalid_v, invalid_buffer, magic_size)),
+                          invalid_translator, invalid_v, invalid_buffer,
+                          magic_size)),
                       std::logic_error);
   }
 }

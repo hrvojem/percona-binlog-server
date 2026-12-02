@@ -492,7 +492,12 @@ debug and the release build (ticket 72, PBS-140). Both fail on 2026-11-16.
 Since upstream `a95936c` / `dd29e75` (PBS-140: the listener matches with
 Boost.Regex, which keeps its backtracking state on the heap)
 `long_statement` passes: every length up to 1,000,000 spaces gets an
-error and `pull` stays up (2026-11-30, position mode).
+error and `pull` stays up (2026-11-30, position mode). Since upstream
+`ffdaf38` (PBS-142: once a login has populated the authentication cache,
+the listener tries fast authentication for any user name and falls back
+to "perform full authentication" on any failure, as MySQL does)
+`user_name_probe` passes: both names get the same first reply, before and
+after a login (2026-12-02, position and GTID mode).
 
 Three more cases (`--cases` selects some; `long_statement` stays last, as it
 ends `pull`):
@@ -502,7 +507,11 @@ ends `pull`):
   about 490 a second on the full path and 1,500 on the fast path (debug
   build; 713 and 4,674 with the release build), every one answered ERR 1045
   and logged, while a legitimate login is still served within 50 ms. It
-  passes: MySQL has no lockout by default either.
+  passes: MySQL has no lockout by default either. Since PBS-142 a wrong
+  scramble on the fast path is answered "perform full authentication"
+  instead of ERR 1045, so a fast-path guess no longer gets a verdict:
+  checking a guess takes the full (RSA or TLS) path; the case expects
+  that reply there now.
 - `rsa_exchange` sends 15 malformed answers on the RSA path (all refused),
   compares the timing of padding-valid and padding-invalid ciphertexts (no
   difference beyond 50 µs over loopback) and replays a captured scramble

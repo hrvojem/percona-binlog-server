@@ -24,14 +24,16 @@ of listener_fuzz_test.py. Cases:
   caching_sha2_password response, once with the configured user name and
   once with another name, before any client has logged in and again after
   one successful login. The first reply must be of the same kind for both
-  names (ticket 67 (PBS-142): after a login the configured name gets ERR 1045 at once,
-  any other name 'perform full authentication', so one connection tells
-  whether a name is the replication user).
+  names (ticket 67, fixed by PBS-142: after a login the configured name got
+  ERR 1045 at once, any other name 'perform full authentication', so one
+  connection told whether a name is the replication user).
 - 'guess_rate': how fast wrong passwords can be tried. For about 10 s each,
   one client and then 8 clients in parallel log in as the configured user
   with a wrong password, first over the full authentication (no client has
   logged in: every guess is an RSA-OAEP encrypted password) and then, after
-  one legitimate login, over the fast path (a wrong scramble). The result
+  one legitimate login, over the fast path (a wrong scramble; since PBS-142
+  the listener falls back to 'perform full authentication', as MySQL does,
+  so a fast-path guess gets no verdict and the client stops there). The result
   always holds the measured rates (per second, in total and per second of
   the run), the latency of a server greeting or of a legitimate login made
   every half second meanwhile, what 'pull' logged and how its memory and
@@ -586,7 +588,9 @@ def case_guess_rate(pull: Pull) -> dict:
         name = f"fast_path_{clients}_client" + ("s" if clients > 1 else "")
         phases[name] = flood(port, "fast", clients, key, login,
                              "a legitimate login")
-        expected[name] = "ERR 1045"
+        # since PBS-142 a failed fast authentication falls back to the full
+        # one (as with MySQL), so a wrong scramble gets no verdict
+        expected[name] = "full authentication"
     last_login, last_seconds = login(port)
     time.sleep(2.0)
     alive = pull.alive()
@@ -614,7 +618,7 @@ def case_guess_rate(pull: Pull) -> dict:
         unclean = sum(count for reply, count in phase["replies"].items()
                       if reply != expected[name] and
                       not reply.startswith("connect failed"))
-        phase["not_refused_with_err_1045"] = unclean
+        phase["not_answered_as_expected"] = unclean
         if unclean > 0.01 * phase["attempts"]:
             problems.append(f"{name}: {unclean} of {phase['attempts']} "
                             f"attempts were not answered with "
@@ -1141,7 +1145,11 @@ def case_plain_password_without_tls(pull: Pull) -> dict:
     dialogue = Dialogue(port)
     try:
         reply = dialogue.greet(auth=os.urandom(32))
-        if refused(reply):
+        if reply == "full authentication":
+            # since PBS-142 a failed fast authentication falls back to the
+            # full one (as with MySQL): the password in plain is its answer
+            reply += ", " + dialogue.say(PASSWORD + b"\x00")
+        elif refused(reply):
             dialogue.client.send(listener.frame(dialogue.sequence,
                                                 PASSWORD + b"\x00"))
             late = dialogue.reply()

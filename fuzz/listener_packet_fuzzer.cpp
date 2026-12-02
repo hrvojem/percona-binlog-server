@@ -163,6 +163,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
       context.parse_client_auth_method_switch(frame);
     }
 
+    // an empty password is refused at once, before any authentication
+    // (PBS-142); the listener then tries fast authentication when its cache
+    // is populated and falls back to full authentication
+    if (context.check_client_sent_empty_password()) {
+      return 0;
+    }
     if (context.check_client_fast_authentication()) {
       [[maybe_unused]] const auto fast_auth{context.generate_encoded_fast_auth()};
     } else {

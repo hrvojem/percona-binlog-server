@@ -923,8 +923,8 @@ public:
     }
     if (std::size(*full_auth) > frame_header_size &&
         (*full_auth)[frame_header_size] == '\xFF') {
-      // refused without a second exchange (a cached user with a wrong
-      // scramble)
+      // refused without a second exchange (an empty password since PBS-142;
+      // before it, also a cached user with a wrong scramble)
       return {.path = auth_path::none, .ok = false, .detail = "ERR"};
     }
     require(std::size(*full_auth) == frame_header_size + 2U &&
@@ -1679,11 +1679,12 @@ BOOST_AUTO_TEST_CASE(ReplicationSourceSurvivesAnyDumpPosition) {
 
 // the caching_sha2_password authentication cache (PBS-10 part 3), checked
 // against a model over any sequence of logins: the configured user is
-// cached after its first successful full authentication; a cached user is
-// only ever offered the fast path, which succeeds exactly with the right
-// password and otherwise is refused at once (no fallback to the full
-// authentication, as MySQL Server does); everyone else goes through the full
-// authentication, which succeeds exactly with the right user and password
+// cached after its first successful full authentication; once it is cached,
+// the fast path is tried for any user name and succeeds exactly with the
+// right user and password, and any other login falls back to the full
+// authentication, as MySQL Server does (PBS-142: no immediate refusal that
+// would tell the configured user name apart); the full authentication
+// succeeds exactly with the right user and password
 BOOST_AUTO_TEST_CASE(ReplicationSourceAuthenticationCacheFollowsModel) {
   run_property([](hegel::TestCase &tc) {
     const auto settings{tc.draw("settings", source_settings_generator())};
@@ -1707,16 +1708,14 @@ BOOST_AUTO_TEST_CASE(ReplicationSourceAuthenticationCacheFollowsModel) {
       history += std::string{history.empty() ? "" : ", "} +
                  (value.right_user ? "user" : "other user") + "/" +
                  (value.right_password ? "password" : "wrong password");
-      const bool fast{cached && value.right_user};
       const bool expected_ok{value.right_user && value.right_password};
+      const bool fast{cached && expected_ok};
       mysql_client client{source.port()};
       const auto outcome{client.try_authenticate(
           value.right_user ? replica_user : std::string_view{"intruder"},
           value.right_password ? replica_password
                                : std::string_view{"not the password"})};
-      const auto expected_path{fast ? (expected_ok ? auth_path::fast
-                                                   : auth_path::none)
-                                    : auth_path::full};
+      const auto expected_path{fast ? auth_path::fast : auth_path::full};
       require(outcome.path == expected_path,
               "logins [" + history + "]: the last one took the " +
                   (outcome.path == auth_path::fast   ? "fast path"

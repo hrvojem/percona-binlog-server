@@ -24,9 +24,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <ostream>
 #include <set>
@@ -317,6 +320,30 @@ void require_matches_model(const gtid_set &gtids, const model_type &model) {
                             .max_value = std::numeric_limits<gno_t>::max()})});
 }
 
+// the textual form of a GTID set with the letters of every tag converted to
+// upper (or lower) case: a tag is a ':'-separated component that starts with
+// a letter or an underscore, so UUIDs and GNOs are left alone
+[[nodiscard]] std::string recase_tags(std::string text, bool upper) {
+  bool in_tag{false};
+  for (std::size_t index{0U}; index < std::size(text); ++index) {
+    char &character{text[index]};
+    if (character == ':' || character == ',') {
+      unsigned char next{};
+      if (index + 1U < std::size(text)) {
+        next = static_cast<unsigned char>(text[index + 1U]);
+      }
+      in_tag = character == ':' && (next == '_' || std::isalpha(next) != 0);
+      continue;
+    }
+    if (in_tag) {
+      const auto current{static_cast<unsigned char>(character)};
+      character = static_cast<char>(upper ? std::toupper(current)
+                                          : std::tolower(current));
+    }
+  }
+  return text;
+}
+
 } // anonymous namespace
 
 // ---------------------------------------------------------------------------
@@ -575,5 +602,106 @@ BOOST_AUTO_TEST_CASE(GtidSetDecodedFromBinaryIsPrintable) {
     require(restored == decoded,
             "decoded GTID set '" + text + "' parsed back as '" +
                 restored.str() + "'");
+  });
+}
+
+// a GTID set followed by text that cannot continue it (a typo in a
+// search_by_gtid_set argument) must be rejected, not cut back to its valid
+// prefix: the text of a set ends with a GNO, after which only a digit, '-',
+// ':' or ',' may follow
+BOOST_AUTO_TEST_CASE(GtidSetParseRejectsTrailingText) {
+  run_property([](hegel::TestCase &tc) {
+    const auto gtids{tc.draw("gtids", arbitrary_gtid_sets())};
+    tc.assume(!gtids.is_empty());
+    const auto spacing{
+        tc.draw("spacing", gs::sampled_from<std::string>({"", " ", "\t"}))};
+    const auto first{tc.draw(
+        "first", gs::sampled_from<char>({'x', 'Z', '_', ';', '#', ')', '!',
+                                         '/', '.', '+', '*', '"', '|'}))};
+    const auto rest{tc.draw("rest", gs::from_regex("[ -~]{0,8}", true))};
+    const std::string text{gtids.str() + spacing + first + rest};
+    try {
+      const gtid_set parsed{text};
+      throw std::runtime_error{"'" + text + "' was accepted and parsed as '" +
+                               parsed.str() + "'"};
+    } catch (const std::invalid_argument &) {
+      // expected
+    }
+  });
+}
+
+// MySQL skips white space on both sides of the ',' between UUID sets, the
+// grammar in gtid_set.cpp only after it. Either way a UUID set must never be
+// dropped: "U:1 , V:2" must parse as both sets or be rejected, not as "U:1"
+BOOST_AUTO_TEST_CASE(GtidSetParseNeverDropsUuidSets) {
+  run_property([](hegel::TestCase &tc) {
+    const auto first{tc.draw("first", arbitrary_gtid_sets())};
+    const auto second{tc.draw("second", arbitrary_gtid_sets())};
+    tc.assume(!first.is_empty() && !second.is_empty());
+    const auto spacing{
+        tc.draw("spacing", gs::sampled_from<std::string>({" ", "\t", "  "}))};
+    const std::string text{first.str() + spacing + ", " + second.str()};
+    gtid_set parsed{};
+    try {
+      parsed = gtid_set{text};
+    } catch (const std::invalid_argument &) {
+      return; // rejecting it is fine
+    }
+    require(parsed == first + second,
+            "'" + text + "' was parsed as '" + parsed.str() + "', expected '" +
+                (first + second).str() + "'");
+  });
+}
+
+// MySQL folds GTID tags to lower case (Tag::replace() in
+// libs/mysql/gtid/tag.cpp), so "U:ABC:1" and "U:abc:1" are the same GTID;
+// GTIDs from the source are lower case, so a tag a user types in upper case
+// (search_by_gtid_set) must find them
+BOOST_AUTO_TEST_CASE(GtidSetTagsAreCaseInsensitive) {
+  run_property([](hegel::TestCase &tc) {
+    const auto gtids{tc.draw("gtids", arbitrary_gtid_sets())};
+    tc.assume(gtids.contains_tags());
+    const auto upper_text{recase_tags(gtids.str(), true)};
+    const auto lower_text{recase_tags(gtids.str(), false)};
+    const gtid_set upper{upper_text};
+    const gtid_set lower{lower_text};
+    require(upper == lower && upper.str() == lower.str(),
+            "'" + upper_text + "' was parsed as '" + upper.str() + "', but '" +
+                lower_text + "' as '" + lower.str() + "'");
+  });
+}
+
+// encode_to() into a destination shorter than calculate_encoded_size() must
+// throw and write nothing outside of it (the UUID and tag encoders check the
+// size, the 8-byte header skip and the interval GNOs do not). The destination
+// is the front of a larger buffer of sentinel bytes, so that an overrun shows
+// up as changed sentinels rather than as memory corruption
+BOOST_AUTO_TEST_CASE(GtidSetEncodeToShortBufferIsRefused) {
+  run_property([](hegel::TestCase &tc) {
+    const auto gtids{tc.draw("gtids", arbitrary_gtid_sets())};
+    const auto encoded_size{gtids.calculate_encoded_size()};
+    const auto length{tc.draw(
+        "length", gs::integers<std::size_t>(
+                      {.min_value = 0U, .max_value = encoded_size - 1U}))};
+    static constexpr std::size_t guard_size{64U};
+    static constexpr std::byte sentinel{0xA5U};
+    std::vector<std::byte> buffer(encoded_size + guard_size, sentinel);
+    util::byte_span destination{std::data(buffer), length};
+    bool threw{false};
+    try {
+      gtids.encode_to(destination);
+    } catch (const std::exception &) {
+      threw = true;
+    }
+    const auto overrun{std::count_if(
+        std::next(std::cbegin(buffer), static_cast<std::ptrdiff_t>(length)),
+        std::cend(buffer), [](std::byte value) { return value != sentinel; })};
+    const auto sizes{std::to_string(length) + " of the " +
+                     std::to_string(encoded_size) + " bytes needed for '" +
+                     gtids.str() + "'"};
+    require(overrun == 0, "encode_to() into " + sizes + " wrote " +
+                              std::to_string(overrun) +
+                              " byte(s) behind the destination");
+    require(threw, "encode_to() into " + sizes + " did not throw");
   });
 }

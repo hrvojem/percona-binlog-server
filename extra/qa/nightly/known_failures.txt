@@ -37,3 +37,42 @@ ubsan_gcc14:unit_tests  ticket 79 (PBS-145): util::microseconds_to_high_resoluti
 # stack shows only libstdc++ frames); not hit on most nights.
 tsan_gcc14:StorageOpeningOfDamagedFilesFailsCleanlyOnS3  not a PBS bug (flaky): ThreadSanitizer sometimes reports a race between an AWS SDK event-loop thread (aws_thread_launch) writing an S3 response body into its stream (basic_streambuf::xsputn) and the main thread reading it in s3_storage_backend::aws_context::get_object_into_byte_buffer after GetObject returned; the SDK's completion signalling is not visible to TSan (see tsan.supp); seen 2026-11-14 (4 reports) and 2026-11-18 (1)
 tsan_gcc14:StorageConcurrentReadBackMatchesDiskOnS3  not a PBS bug (flaky): the same AWS SDK race as StorageOpeningOfDamagedFilesFailsCleanlyOnS3 (main thread's memcpy out of the response stream, basic_streambuf::xsgetn, in aws_context::get_object_into_byte_buffer, against the event-loop thread's write); seen 2026-11-25 (4 reports)
+# Found by Tomislav's property tests (pbt-init-tomislav, report 2026-12-02,
+# local ids PBT-NNN until filed) and missed by ours; ported 2026-12-03
+GtidSetParseRejectsTrailingText  Tomislav PBT-001: GTID set text parser ignores trailing characters ('U:1x' parses as 'U:1'; gtid_set.cpp parse() never checks the remainder)
+GtidSetParseNeverDropsUuidSets  Tomislav PBT-001: a space before ',' ends the GTID set grammar loop, so 'U:1 , V:2' parses as 'U:1' (second UUID set silently dropped)
+GtidSetTagsAreCaseInsensitive  Tomislav PBT-004: GTID tags are case-sensitive (tag.cpp copies characters verbatim), MySQL folds them to lower case
+GtidSetEncodeToShortBufferIsRefused  Tomislav PBT-086: gtid_set::encode_to() into a span shorter than calculate_encoded_size() writes past it (debug: assert at byte_span_inserters.hpp:40; release: overrun of the guard bytes)
+ByteSpanCheckedFixedIntInsertionRejectsInvalidWidth  Tomislav PBT-009: unsigned insert_fixed_int_to_byte_span_checked accepts width 0 / > sizeof(T) (debug: assert at byte_span_inserters.hpp:38/39; release: returns true)
+ByteSpanCheckedFixedIntExtractionRejectsInvalidWidth  Tomislav PBT-009: unsigned extract_fixed_int_from_byte_span_checked accepts width 0 / > sizeof(T) (debug: assert at byte_span_extractors.hpp:39/40; release: returns true)
+ubsan_gcc14:ByteSpanCopyRoundTrip  Tomislav PBT-010: insert/extract_byte_span_to/from_byte_span call memcpy with a null pointer for an empty span (byte_span_inserters.hpp:102, byte_span_extractors.hpp:105)
+SemanticVersionSurvivesEncoding  Tomislav PBT-089: semantic_version parses components up to 255 but its encoding holds 0-99 ('0.0.100' encodes as 100, which decodes as 0.1.0)
+HexValueLexicalCastRoundTrip  Tomislav PBT-090: an empty hex_value is written as "" and operator>> cannot read it back (bad_lexical_cast)
+HexValueFailedAssignmentKeepsValue  Tomislav PBT-091: hex_value::assign() of a malformed string resizes the value before unhex() throws (no strong guarantee)
+FlagSetDefaultInitializedIsEmpty  Tomislav PBT-092: util::flag_set bits_ has no initializer, a default-initialized set holds whatever the memory held
+CipherContextOffsetAcceptsAnySpellingOfTheCipherName  Tomislav PBT-012: create_with_offset() accepts the mode suffix only as 'ctr'/'CTR'; 'AES-128-cTR' passes the constructor and the configuration but every encrypted write/read at offset > 0 throws
+CipherContextSupportedCipherNamesAreUsable  Tomislav PBT-013: is_cipher_name_supported() reports legacy-provider ciphers (DES-CBC, BF, CAST5, SEED, RC2, IDEA) as supported; the constructor then fails ("unsupported")
+CipherContextOffsetRejectsNonCtrCiphersAtEveryOffset  Tomislav PBT-014: create_with_offset(0) returns before the CTR check and accepts ECB/CBC/GCM
+BinlogNameAcceptsEveryMysqlSequenceNumber  Tomislav PBT-015: composite_binlog_name supports only 6 sequence digits; MySQL's binlog.1000000 is rejected (parse and constructor), next() stops at 999999
+BinlogNameRejectsLineBreaksAndNul  ticket 59 (PBS-131) / Tomislav PBT-016: composite_binlog_name accepts '\n', '\r' and NUL in the base name (rotate name or rewrite.base_file_name), which breaks binlog.index
+BinlogNamePrintingKeepsStreamFill  Tomislav PBT-094: operator<<(composite_binlog_name) leaves the stream fill set to '0'
+EventFormatDescriptionIgnoresChecksumFlag  Tomislav PBT-018: create_event<FORMAT_DESCRIPTION>(include_checksum=false) throws "invalid event footer length" (event_size computed before the flag is forced)
+EventReencodedParsedEventHasValidChecksum  Tomislav PBT-027: event::encode_to() writes the CRC stored at parse time; a normalised field (FDE server_version padding) leaves a stale CRC
+EventGtidLogBodyOptionalFieldsSurviveEncoding  Tomislav PBT-087: gtid_log_body without an immediate server version loses original_server_version / commit_group_ticket when encoded
+EventReadableCrcIsZeroPaddedHex  Tomislav PBT-093: get_readable_crc_from_raw() pads before the 0x prefix ("000000x1" for 1)
+EventGtidTaggedBodySkipsUnknownTrailingFields  Tomislav PBT-019: GTID_TAGGED_LOG with an ignorable trailing field (id >= 12) is rejected ("unknown field_id") instead of skipped
+ReplicationSourceRefusesUnservableDumpPositionsWithAnError  Tomislav PBT-037: a COM_BINLOG_DUMP from a position below 4, inside an event or beyond the end of the binlog ends with a closed connection (sender_single_file_context throws, handle_exception drops the session) instead of ER 1236; only an unknown binlog name gets ER 1236 since PBS-120
+ReplicationSourceRefusesHandshakeStatementsAfterALineFeed  Tomislav PBT-095: since dd29e75 (PBS-140) the handshake patterns are compiled with Boost.Regex without boost::regex::no_mod_m, so '^\s*SET' matches after a line feed and 'SELECT 1\nSET NAMES utf8mb4' is answered OK
+ReplicationSourceHeartbeatVersionFollowsTheDumpFlag  Tomislav PBT-048: sender_single_file_context::generate_heartbeat() always sends HEARTBEAT_LOG_EVENT_V2 (41), also to a dump without USE_HEARTBEAT_EVENT_V2 (MySQL sends HEARTBEAT_LOG_EVENT, 27)
+ReaderContextReportsBoundaryAfterPreamble  Tomislav PBT-020: is_at_transaction_boundary() is false after FORMAT_DESCRIPTION/PREVIOUS_GTIDS_LOG, so a fetch stopped before the first transaction leaves a magic-only binlog
+ReaderContextRejectsArtificialGtidEvent  Tomislav PBT-021: a GTID/ANONYMOUS_GTID/GTID_TAGGED event with LOG_EVENT_ARTIFICIAL_F is accepted (reader_context.cpp gtid_log_expected state)
+ReaderContextAcceptsEventEndingAt4GiB  Tomislav PBT-023: an event ending exactly at 2^32 (next_event_position 0) is rejected with "cannot be zero" (the zero check runs before the wrap-around equality, reader_context.cpp:907-912)
+RewriterCollectorFlowAcceptsSourceStream  PBS-181 (Tomislav PBT-022): with verify_checksum false the first source GTID event is viewed without its CRC footer -> "extra bytes in the gtid_log event body"
+RewriterMaterializedFormatDescriptionKeepsItsFooter  Tomislav PBT-088: materialize(force_remove_checksum) strips the mandatory FORMAT_DESCRIPTION footer (latent: no caller does this)
+StorageLongCheckpointIntervalDoesNotFlushEarly  Tomislav PBT-028: checkpoint_interval near 292 years overflows steady_clock arithmetic (signed overflow) and every transaction is flushed at once
+StorageCrashWhileCreatingNonConsecutiveBinlogIsRecovered  Tomislav PBT-062: interrupted creation of a binlog that is not name.next() is not recognised by startup recovery (storage_core.cpp:795-818); the storage refuses to open
+TimestampSearchSkipsBinlogsWithoutEvents  PBS-182 (Tomislav PBT-031): binlogs with no events (epoch min_timestamp) are always selected, "Timestamp is too old" never reported
+ConfigRewriteBaseFileNameIsValidatedOnLoad  Tomislav PBT-029: empty or '/'-containing rewrite.base_file_name accepted at load, fails at the first transaction
+ConfigMisspelledKeyIsRejected  Tomislav PBT-030: unknown/misspelled configuration keys are silently ignored (a misspelled "encryption" stores plaintext)
+ConfigUpperCaseServerUuidIsRejected  Tomislav PBT-036: upper-case replication_source.server_uuid accepted and served verbatim
+ConfigConcurrentFirstLoadsAgreeOnInstanceId  Tomislav PBT-053: concurrent first loads race on the fixed instance_id.tmp file (one fails in fsync/rename); a race, may pass on some runs

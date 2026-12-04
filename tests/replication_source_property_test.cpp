@@ -61,6 +61,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -1337,6 +1338,10 @@ struct command {
   // a blocking dump waits at the end of the data (and gets heartbeats)
   // instead of ending with EOF
   bool dump_blocking{false};
+  // the dump asks for HEARTBEAT_LOG_EVENT_V2 (USE_HEARTBEAT_EVENT_V2, as
+  // replicas of MySQL 8.0.26 and later do); without it a MySQL source sends
+  // the old HEARTBEAT_LOG_EVENT
+  bool dump_heartbeat_v2{false};
 };
 
 std::ostream &operator<<(std::ostream &output, const command &value) {
@@ -1416,6 +1421,9 @@ encode_command(const command &value,
     stdx::flags<dump::Flags> flags{};
     if (!value.dump_blocking) {
       flags |= dump::Flags::non_blocking;
+    }
+    if (value.dump_heartbeat_v2) {
+      flags |= dump::Flags::use_heartbeat_event_v2;
     }
     static constexpr std::uint32_t replica_server_id{2U};
     return encode_client_frame(
@@ -1677,6 +1685,103 @@ BOOST_AUTO_TEST_CASE(ReplicationSourceSurvivesAnyDumpPosition) {
   });
 }
 
+// a COM_BINLOG_DUMP that a MySQL source cannot serve is refused with
+// ER_SOURCE_FATAL_ERROR_READING_BINLOG (1236), which stops a replica's I/O
+// thread with the reason, instead of a closed connection (which a replica
+// retries for ever) or an EOF (which mysqlbinlog takes for success): a
+// position below 4 or beyond the end of the binlog ('position < 4',
+// 'position > file size', checked before anything is sent), and a position
+// inside an event (the artificial ROTATE and the FORMAT_DESCRIPTION may come
+// first, then 'binlog truncated in the middle of event' or 'bogus data in
+// log event'). ReplicationSourceSurvivesAnyDumpPosition accepts any end of
+// such a session (Tomislav PBT-037)
+BOOST_AUTO_TEST_CASE(ReplicationSourceRefusesUnservableDumpPositionsWithAnError) {
+  run_property([](hegel::TestCase &tc) {
+    const auto settings{tc.draw("settings", source_settings_generator())};
+    const replication_source source{settings};
+
+    // the stored binlog: the magic, a FORMAT_DESCRIPTION and a
+    // PREVIOUS_GTIDS_LOG
+    const auto path{source.root_path() / "storage" / "binlog.000001"};
+    std::string stored;
+    {
+      std::ifstream file{path, std::ios::binary};
+      stored.assign(std::istreambuf_iterator<char>{file},
+                    std::istreambuf_iterator<char>{});
+    }
+    static constexpr std::size_t event_size_offset{9U};
+    const auto fde_start{binsrv::events::magic_binlog_offset};
+    require(std::size(stored) >
+                fde_start + binsrv::events::common_header_view_base::
+                                size_in_bytes,
+            "the stored binlog holds no FORMAT_DESCRIPTION");
+    const auto fde_end{fde_start + read_fixed_int(std::string_view{stored},
+                                                  fde_start +
+                                                      event_size_offset,
+                                                  4U)};
+    const std::uint64_t file_size{std::size(stored)};
+    require(fde_end < file_size, "the stored binlog holds no PREVIOUS_GTIDS_LOG");
+
+    const auto where{tc.draw("where", gs::integers<int>({.min_value = 0,
+                                                         .max_value = 3}))};
+    std::uint64_t position{};
+    switch (where) {
+    case 0:
+      position = tc.draw("below 4", gs::integers<std::uint64_t>(
+                                        {.min_value = 1U, .max_value = 3U}));
+      break;
+    case 1:
+      position = tc.draw("inside the FORMAT_DESCRIPTION",
+                         gs::integers<std::uint64_t>(
+                             {.min_value = fde_start + 1U,
+                              .max_value = fde_end - 1U}));
+      break;
+    case 2:
+      position = tc.draw("inside the PREVIOUS_GTIDS_LOG",
+                         gs::integers<std::uint64_t>(
+                             {.min_value = fde_end + 1U,
+                              .max_value = file_size - 1U}));
+      break;
+    default:
+      position = tc.draw("past the end", gs::integers<std::uint64_t>(
+                                             {.min_value = file_size + 1U,
+                                              .max_value = file_size + 4096U}));
+      break;
+    }
+    const command dump{.kind = command_kind::binlog_dump,
+                       .statement = {},
+                       .dump_binlog = "binlog.000001",
+                       .dump_position = position};
+
+    reply received{};
+    {
+      mysql_client client{source.port()};
+      client.authenticate(replica_user, replica_password);
+      client.write_frame(encode_command(
+          {.kind = command_kind::query,
+           .statement = "SET @source_binlog_checksum = 'NONE', "
+                        "@master_binlog_checksum = 'NONE'"},
+          client.capabilities()));
+      require(client.read_reply().kind == reply_kind::ok,
+              "the checksum SET was not answered with OK");
+      client.write_frame(encode_command(dump, client.capabilities()));
+      received = client.read_dump_reply();
+    }
+    std::ostringstream label;
+    label << dump << " (FORMAT_DESCRIPTION " << fde_start << '-' << fde_end
+          << ", PREVIOUS_GTIDS_LOG " << fde_end << '-' << file_size << ")";
+    std::ostringstream reply_text;
+    reply_text << received;
+    // read_dump_reply() reports an ERR after events as a malformed reply
+    // with this detail; the code of that ERR is not kept
+    const bool error_after_events{received.detail.starts_with("an error after")};
+    require((received.kind == reply_kind::error &&
+             received.error_code == er_source_fatal_error_reading_binlog) ||
+                error_after_events,
+            label.str() + " was not refused with ERR 1236: " + reply_text.str());
+  });
+}
+
 // the caching_sha2_password authentication cache (PBS-10 part 3), checked
 // against a model over any sequence of logins: the configured user is
 // cached after its first successful full authentication; once it is cached,
@@ -1761,6 +1866,36 @@ BOOST_AUTO_TEST_CASE(ReplicationSourceMatchesStatementsExactlyOrByPrefix) {
         require_reply_class(transcript, index);
       }
     }
+  });
+}
+
+// a statement whose first line is something else and whose second line is
+// a handshake statement is not that statement: MySQL refuses the whole text
+// as a syntax error (no multi-statements), so the listener answers ERR. The
+// patterns of handshake_query_patterns.hpp ('^\s*SET ...') are anchored at
+// the start of the statement; Boost.Regex in its default Perl syntax (since
+// PBS-140) lets '^' also match after any line feed (Tomislav PBT-095). The
+// near-misses of ReplicationSourceMatchesStatementsExactlyOrByPrefix only
+// append to a known statement, never put one after a line feed
+BOOST_AUTO_TEST_CASE(ReplicationSourceRefusesHandshakeStatementsAfterALineFeed) {
+  run_property([](hegel::TestCase &tc) {
+    const auto settings{tc.draw("settings", source_settings_generator())};
+    const auto first_line{tc.draw(
+        "first line", gs::sampled_from(std::vector<std::string>{
+                          "SELECT 1", "DROP TABLE t", "x", "SET @a = 1;",
+                          "SELECT @@GLOBAL.SERVER_ID"}))};
+    const auto separator{tc.draw(
+        "separator", gs::sampled_from(std::vector<std::string>{
+                         "\n", "\r\n", "\n\n", " \n ", "\n\t"}))};
+    const auto second_line{tc.draw("second line", prefixed_statements())};
+    const command query{.kind = command_kind::query,
+                        .statement = first_line + separator + second_line};
+    const auto transcript{run_session(settings, {query})};
+    require(std::size(transcript) == 1U, "no reply to the statement");
+    require(transcript.front().received.kind == reply_kind::error,
+            "a handshake statement after a line feed was not answered with "
+            "an error:" +
+                describe(transcript, 0U));
   });
 }
 
@@ -1928,9 +2063,14 @@ BOOST_AUTO_TEST_CASE(ReplicationSourceHeartbeatsFollowTheRequestedPeriod) {
                                                          : reply_kind::error),
                 label.str() + ": answered with " +
                     std::string{to_string(period_reply.kind)});
+        // as a replica of MySQL 8.0.26 or later asks for them: the
+        // heartbeats checked here are HEARTBEAT_LOG_EVENT_V2, which a MySQL
+        // source sends only with this flag (see
+        // ReplicationSourceHeartbeatVersionFollowsTheDumpFlag)
         client.write_frame(encode_command({.kind = command_kind::binlog_dump,
                                            .statement = {},
-                                           .dump_blocking = blocking},
+                                           .dump_blocking = blocking,
+                                           .dump_heartbeat_v2 = true},
                                           client.capabilities()));
 
         // every event packet until EOF, or for 'window' of a blocking dump
@@ -2033,6 +2173,101 @@ BOOST_AUTO_TEST_CASE(ReplicationSourceHeartbeatsFollowTheRequestedPeriod) {
                                          .count()) +
                       " ms on average");
         }
+      },
+      settings);
+}
+
+// the heartbeats of an idle blocking dump are HEARTBEAT_LOG_EVENT_V2 (41)
+// only for a client whose COM_BINLOG_DUMP has USE_HEARTBEAT_EVENT_V2; any
+// other client gets HEARTBEAT_LOG_EVENT (27), as from MySQL's Binlog_sender
+// (send_heartbeat_event_v1 / _v2), because a replica older than 8.0.26 or a
+// connector that does not set the flag does not know the v2 event (Tomislav
+// PBT-048). Timing-based like ReplicationSourceHeartbeatsFollowTheRequestedPeriod:
+// a 100 ms period, read for 700 ms, a fixed small number of cases
+BOOST_AUTO_TEST_CASE(ReplicationSourceHeartbeatVersionFollowsTheDumpFlag) {
+  hegel::Settings settings{};
+  static constexpr std::uint64_t test_cases{10U};
+  settings.test_cases = test_cases;
+  settings.suppress_health_check = {hegel::HealthCheck::TooSlow};
+  run_property(
+      [](hegel::TestCase &tc) {
+        const auto source_values{
+            tc.draw("settings", source_settings_generator())};
+        const bool v2{tc.draw("USE_HEARTBEAT_EVENT_V2", gs::booleans())};
+
+        const replication_source source{source_values};
+        mysql_client client{source.port()};
+        client.authenticate(replica_user, replica_password);
+        const std::vector<std::string> statements{
+            "SET @source_binlog_checksum = 'NONE', "
+            "@master_binlog_checksum = 'NONE'",
+            "SET @master_heartbeat_period = 100000000, "
+            "@source_heartbeat_period = 100000000"};
+        for (const auto &statement : statements) {
+          client.write_frame(encode_command(
+              {.kind = command_kind::query, .statement = statement},
+              client.capabilities()));
+          require(client.read_reply().kind == reply_kind::ok,
+                  "'" + statement + "' was not answered with OK");
+        }
+        client.write_frame(encode_command({.kind = command_kind::binlog_dump,
+                                           .statement = {},
+                                           .dump_blocking = true,
+                                           .dump_heartbeat_v2 = v2},
+                                          client.capabilities()));
+
+        using clock = std::chrono::steady_clock;
+        static constexpr auto window{std::chrono::milliseconds{700}};
+        const auto deadline{clock::now() + window};
+        const std::string label{v2 ? "a dump with USE_HEARTBEAT_EVENT_V2"
+                                   : "a dump without USE_HEARTBEAT_EVENT_V2"};
+        const auto v1_code{
+            static_cast<std::uint8_t>(binsrv::events::code_type::heartbeat_log)};
+        const auto v2_code{static_cast<std::uint8_t>(
+            binsrv::events::code_type::heartbeat_log_v2)};
+        std::size_t expected_heartbeats{0U};
+        std::size_t other_heartbeats{0U};
+        while (true) {
+          const auto remaining{
+              std::chrono::duration_cast<std::chrono::milliseconds>(
+                  deadline - clock::now())};
+          if (remaining.count() <= 0 || !client.wait_readable(remaining)) {
+            break;
+          }
+          const auto frame{client.read_frame()};
+          require(frame.has_value(),
+                  label + ": the listener closed the connection");
+          const std::string_view payload{
+              std::string_view{*frame}.substr(frame_header_size)};
+          require(!is_eof_packet(payload),
+                  label + ": a blocking dump ended with EOF");
+          require(!payload.empty() && payload.front() == '\0',
+                  label + ": a packet that is not an event");
+          const auto event{payload.substr(1U)};
+          if (std::size(event) <=
+              binsrv::events::common_header_view_base::size_in_bytes) {
+            continue;
+          }
+          const auto code{static_cast<std::uint8_t>(
+              event[binsrv::events::common_header_view_base::type_code_offset])};
+          if (code != v1_code && code != v2_code) {
+            continue;
+          }
+          if (code == (v2 ? v2_code : v1_code)) {
+            ++expected_heartbeats;
+          } else {
+            ++other_heartbeats;
+          }
+        }
+        require(other_heartbeats == 0U,
+                label + ": " + std::to_string(other_heartbeats) +
+                    " heartbeat(s) of type " +
+                    std::to_string(v2 ? v1_code : v2_code) + ", expected type " +
+                    std::to_string(v2 ? v2_code : v1_code) + " only");
+        require(expected_heartbeats >= 1U,
+                label + ": no heartbeat of type " +
+                    std::to_string(v2 ? v2_code : v1_code) + " in " +
+                    std::to_string(window.count()) + " ms");
       },
       settings);
 }

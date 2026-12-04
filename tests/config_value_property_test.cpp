@@ -48,7 +48,12 @@
 //   documented checks, and then holds exactly the values written to it;
 // - damaged keyring and configuration files (truncated, a byte changed, a
 //   part replaced with a JSON value of another type) are rejected with a
-//   regular exception, never with a crash or an allocation failure.
+//   regular exception, never with a crash or an allocation failure;
+// - findings of Tomislav's suite: replication.rewrite.base_file_name is
+//   validated at load time (PBT-029), a misspelled key is rejected
+//   (PBT-030), an upper-case replication_source.server_uuid is not passed on
+//   as it is (PBT-036), and processes loading a configuration together for
+//   the first time agree on the instance_id (PBT-053).
 
 #include <algorithm>
 #include <array>
@@ -60,6 +65,8 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
+#include <latch>
 #include <limits>
 #include <new>
 #include <optional>
@@ -67,6 +74,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -2126,4 +2134,231 @@ BOOST_AUTO_TEST_CASE(SizeAndTimeUnitLargestValues) {
   BOOST_CHECK_THROW(
       static_cast<void>(binsrv::time_unit{"307445734561825861m"}),
       std::out_of_range);
+}
+
+// ---------------------------------------------------------------------------
+// findings of Tomislav's suite: values and keys config_specs() never writes
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// a valid configuration from config_specs(), materialized into 'scratch' as
+// "config.json"; returns its path
+[[nodiscard]] std::filesystem::path
+write_config_file(const boost::json::object &json,
+                  const std::filesystem::path &directory) {
+  const auto path{directory / "config.json"};
+  write_file(path, materialize(boost::json::serialize(json), directory));
+  return path;
+}
+
+// every key name of the configuration schema (and of the files it refers
+// to), so that a misspelling is never another valid key
+const std::vector<std::string_view> known_config_keys{
+    "added_gtids", "auth_rsa_private_key", "authentication", "backend",
+    "base_file_name", "ca", "capath", "cert", "checkpoint_interval",
+    "checkpoint_size", "cipher", "ciphersuites", "connect_timeout",
+    "connection", "crl", "crlpath", "data_hex", "dns_srv_name", "enabled",
+    "encryption", "file_size", "file", "format", "fs_buffer_directory",
+    "grace_interval", "history_keep_interval", "host", "id", "idle_time",
+    "instance", "kek_id", "key", "keyring", "keys", "last_sequence_number",
+    "level", "local_settings_path", "logger", "max_timestamp",
+    "min_timestamp", "mode", "password", "path", "plugin", "port",
+    "previous_gtids", "read_timeout", "replication_source", "replication",
+    "require_secure_transport", "rewrite", "scrape_interval", "server_id",
+    "server_uuid", "size", "ssl", "storage", "telemetry", "tls", "uri",
+    "user", "verify_checksum", "version", "write_timeout"};
+
+void collect_objects(boost::json::object &object,
+                     std::vector<boost::json::object *> &result) {
+  result.push_back(&object);
+  for (auto &member : object) {
+    if (member.value().is_object()) {
+      collect_objects(member.value().as_object(), result);
+    }
+  }
+}
+
+} // anonymous namespace
+
+// replication.rewrite.base_file_name is accepted at load time exactly when
+// binlog names can be built from it (composite_binlog_name: not empty, no
+// path separator); config_specs() always writes "rewritten" (Tomislav
+// PBT-029: rewrite_config::validate() checks only file_size, and an empty
+// name or one with '/' fails only when the first transaction arrives)
+BOOST_AUTO_TEST_CASE(ConfigRewriteBaseFileNameIsValidatedOnLoad) {
+  run_property([](hegel::TestCase &tc) {
+    auto spec{tc.draw("config", config_specs())};
+    tc.assume(spec.valid &&
+              json_at(spec.json, "replication", "rewrite").is_object());
+    const auto base_name{tc.draw(
+        "base_file_name",
+        gs::one_of({gs::sampled_from<std::string>(
+                        {"", "a/b", "/abs", "dir/", "/", "binlog",
+                         "rewritten", "my-binlog_1", "a.b"}),
+                    text_of_size(0U, 12U, 0x7FU)}))};
+    spec.json["replication"].as_object()["rewrite"].as_object()
+        ["base_file_name"] = base_name;
+    bool name_valid{true};
+    try {
+      [[maybe_unused]] const binsrv::events::composite_binlog_name name{
+          base_name, 1U};
+    } catch (const std::exception &) {
+      name_valid = false;
+    }
+
+    const scratch_directory scratch;
+    const auto path{write_config_file(spec.json, scratch.path())};
+    std::optional<binsrv::main_config> config;
+    const auto error{load_cleanly([&] { config.emplace(path.string()); })};
+    require(config.has_value() == name_valid,
+            "base_file_name '" + base_name + "' was " +
+                (name_valid ? "rejected at load time: " + error.value_or("")
+                            : std::string{"accepted at load time, although "
+                                          "no binlog name can be built "
+                                          "from it"}));
+  });
+}
+
+// a misspelled key (a typo in a hand-written file) is rejected instead of
+// being ignored with the default applied: a misspelled "encryption" stores
+// binlogs in plaintext, a misspelled "tls" or "ssl" connects without the
+// intended settings (Tomislav PBT-030: util::nv_tuple_from_json() looks up
+// only the declared names and never inspects the other members)
+BOOST_AUTO_TEST_CASE(ConfigMisspelledKeyIsRejected) {
+  run_property([](hegel::TestCase &tc) {
+    auto spec{tc.draw("config", config_specs())};
+    tc.assume(spec.valid);
+    std::vector<boost::json::object *> objects;
+    collect_objects(spec.json, objects);
+    auto &object{*objects[tc.draw(
+        "object", gs::integers<std::size_t>(
+                      {.min_value = 0U,
+                       .max_value = std::size(objects) - 1U}))]};
+    tc.assume(!object.empty());
+    std::vector<std::string> keys;
+    for (const auto &member : object) {
+      keys.emplace_back(member.key());
+    }
+    const auto key{tc.draw("key", gs::sampled_from(keys))};
+    const auto kind{tc.draw(
+        "misspelling", gs::sampled_from<std::string>(
+                           {"append", "drop", "double", "swap"}))};
+    const auto position{tc.draw(
+        "position", gs::integers<std::size_t>(
+                        {.min_value = 0U, .max_value = std::size(key) - 1U}))};
+    std::string misspelled{key};
+    if (kind == "append") {
+      misspelled += 'x';
+    } else if (kind == "drop") {
+      misspelled.erase(position, 1U);
+    } else if (kind == "double") {
+      misspelled.insert(position, 1U, key[position]);
+    } else if (position + 1U < std::size(key)) {
+      std::swap(misspelled[position], misspelled[position + 1U]);
+    }
+    tc.assume(!misspelled.empty() && misspelled != key &&
+              !object.contains(misspelled) &&
+              std::ranges::find(known_config_keys, misspelled) ==
+                  std::cend(known_config_keys));
+    auto value{object.at(key)};
+    object.erase(key);
+    object[misspelled] = std::move(value);
+
+    const scratch_directory scratch;
+    const auto path{write_config_file(spec.json, scratch.path())};
+    const auto error{load_cleanly(
+        [&] { const binsrv::main_config config{path.string()}; })};
+    require(error.has_value(), "a configuration with '" + key +
+                                   "' misspelled as '" + misspelled +
+                                   "' was accepted");
+  });
+}
+
+// replication_source.server_uuid must be in the canonical lower-case form
+// (README: "other shapes are rejected at configuration load time"); an
+// upper-case UUID is either rejected or reported in lower case, never
+// passed on as it is to replicas as @@GLOBAL.SERVER_UUID (Tomislav PBT-036:
+// util::is_canonical_uuid() uses std::isxdigit(), which accepts A-F;
+// config_specs() deliberately generated only lower case)
+BOOST_AUTO_TEST_CASE(ConfigUpperCaseServerUuidIsRejected) {
+  run_property([](hegel::TestCase &tc) {
+    auto spec{tc.draw("config", config_specs())};
+    tc.assume(spec.valid);
+    auto &source{spec.json["replication_source"].as_object()};
+    std::string uuid{source.at("server_uuid").as_string()};
+    const auto position{tc.draw(
+        "position", gs::sampled_from<std::size_t>({0U, 7U, 9U, 14U, 19U, 24U,
+                                                   35U}))};
+    const auto letter{tc.draw(
+        "letter", gs::sampled_from<char>({'A', 'B', 'C', 'D', 'E', 'F'}))};
+    uuid[position] = letter;
+    source["server_uuid"] = uuid;
+    std::string lower{uuid};
+    std::ranges::transform(lower, std::begin(lower), [](char character) {
+      return character >= 'A' && character <= 'F'
+                 ? static_cast<char>(character - 'A' + 'a')
+                 : character;
+    });
+
+    const scratch_directory scratch;
+    const auto path{write_config_file(spec.json, scratch.path())};
+    std::optional<binsrv::main_config> config;
+    [[maybe_unused]] const auto error{
+        load_cleanly([&] { config.emplace(path.string()); })};
+    if (!config.has_value()) {
+      return; // rejected
+    }
+    const auto &loaded{
+        config->root().get<"replication_source">().get<"server_uuid">()};
+    require(loaded == lower, "the upper-case server_uuid '" + uuid +
+                                 "' was accepted as '" + loaded + "'");
+  });
+}
+
+// processes of one instance that start together for the first time (pull
+// and a monitoring 'list', a cron 'fetch') all load the configuration and
+// agree on one instance_id (Tomislav PBT-053: load_or_create_instance_id()
+// writes the fixed name 'instance_id.tmp' and renames it, so one writer
+// renames the other's temporary file away and that one fails in fsync() or
+// rename(); each check_config_file() load runs alone)
+BOOST_AUTO_TEST_CASE(ConfigConcurrentFirstLoadsAgreeOnInstanceId) {
+  run_property([](hegel::TestCase &tc) {
+    auto spec{tc.draw("config", config_specs())};
+    tc.assume(spec.valid);
+    const auto loaders{tc.draw(
+        "loaders",
+        gs::integers<std::size_t>({.min_value = 2U, .max_value = 4U}))};
+
+    const scratch_directory scratch;
+    const auto path{write_config_file(spec.json, scratch.path())};
+    std::vector<std::string> instance_ids(loaders);
+    std::vector<std::string> errors(loaders);
+    std::latch start{static_cast<std::ptrdiff_t>(loaders)};
+    {
+      std::vector<std::jthread> threads;
+      threads.reserve(loaders);
+      for (std::size_t index{0U}; index < loaders; ++index) {
+        threads.emplace_back([&, index] {
+          start.arrive_and_wait();
+          try {
+            const binsrv::main_config config{path.string()};
+            instance_ids[index] = config.instance_id();
+          } catch (const std::exception &e) {
+            errors[index] = e.what();
+          }
+        });
+      }
+    }
+    for (std::size_t index{0U}; index < loaders; ++index) {
+      require(errors[index].empty(),
+              "loader " + std::to_string(index + 1U) + " of " +
+                  std::to_string(loaders) +
+                  " starting together failed: " + errors[index]);
+      require(instance_ids[index] == instance_ids.front(),
+              "loaders starting together got different instance_ids: '" +
+                  instance_ids.front() + "' and '" + instance_ids[index] +
+                  "'");
+    }
+  });
 }

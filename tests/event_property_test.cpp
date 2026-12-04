@@ -24,12 +24,22 @@
 //   of the exceptions the parsers use (std::logic_error and its descendants,
 //   e.g. std::invalid_argument), never crash or fail in any other way;
 // - checksums: flipping any single bit of an event with a CRC32 footer must
-//   be detected.
+//   be detected;
+// - encoding contracts: a FORMAT_DESCRIPTION always gets its footer, a parsed
+//   and re-encoded event carries a CRC32 of its new bytes, a GTID_LOG body
+//   keeps every optional field it was constructed with, a GTID_TAGGED_LOG
+//   body from a newer server with unknown trailing fields is accepted, and
+//   the readable CRC is "0x" + 8 hex digits;
+// - binlog names (composite_binlog_name): every name MySQL can give a binlog
+//   is accepted, names that cannot be stored one per line in binlog.index
+//   are refused, and printing a name leaves the stream's format alone.
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <functional>
+#include <iomanip>
 #include <iterator>
 #include <limits>
 #include <optional>
@@ -49,6 +59,8 @@
 #include <boost/test/unit_test.hpp>
 
 #include <boost/test/unit_test_suite.hpp>
+
+#include <boost/test/tools/old/interface.hpp>
 
 #include <hegel/hegel.h>
 
@@ -73,11 +85,13 @@
 #include "binsrv/events/footer_view.hpp"
 #include "binsrv/events/gtid_log_flag_type.hpp"
 #include "binsrv/events/gtid_log_post_header.hpp"
+#include "binsrv/events/gtid_tagged_log_body_impl.hpp"
 #include "binsrv/events/heartbeat_log_v2_body_impl.hpp"
 #include "binsrv/events/protocol_traits_fwd.hpp"
 #include "binsrv/events/reader_context.hpp"
 
 #include "util/byte_span.hpp"
+#include "util/byte_span_extractors.hpp"
 #include "util/byte_span_fwd.hpp"
 #include "util/byte_span_inserters.hpp"
 #include "util/common_optional_types.hpp"
@@ -990,4 +1004,435 @@ BOOST_AUTO_TEST_CASE(HeartbeatLogV2BodyDecodesLikeMysql) {
                   std::to_string(expected.position) + ")");
     }
   });
+}
+
+// ---------------------------------------------------------------------------
+// encoding contracts (gaps found by Tomislav's suite)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// the CRC32 in the footer of 'bytes' is the CRC32 of the bytes before it
+[[nodiscard]] bool has_valid_footer_crc(const std::vector<std::byte> &bytes) {
+  if (std::size(bytes) < events::default_footer_length) {
+    return false;
+  }
+  const auto payload_size{std::size(bytes) - events::default_footer_length};
+  const events::footer_view footer{util::const_byte_span{
+      std::next(std::data(bytes), static_cast<std::ptrdiff_t>(payload_size)),
+      events::default_footer_length}};
+  return footer.get_crc_raw() ==
+         util::calculate_crc32(
+             util::const_byte_span{std::data(bytes), payload_size});
+}
+
+} // namespace
+
+// event::create_event() promises (event.hpp) that FORMAT_DESCRIPTION events
+// always include a footer: include_checksum = false must give the same event
+// as include_checksum = true, not an exception (Tomislav PBT-018; the
+// generator above always passes true)
+BOOST_AUTO_TEST_CASE(EventFormatDescriptionIgnoresChecksumFlag) {
+  run_property([](hegel::TestCase &tc) {
+    const auto version{draw_server_version(tc, false)};
+    const events::generic_post_header<code_type::format_description>
+        post_header{events::default_binlog_version, version,
+                    util::ctime_timestamp{static_cast<std::time_t>(
+                        tc.draw(any_integer<std::uint32_t>()))},
+                    events::default_common_header_length,
+                    events::reader_context::get_hardcoded_post_header_lengths(
+                        version.get_encoded())};
+    const events::generic_body<code_type::format_description> body{
+        tc.draw(gs::sampled_from({events::checksum_algorithm_type::off,
+                                  events::checksum_algorithm_type::crc32}))};
+    const auto offset{tc.draw(any_integer<std::uint32_t>())};
+    const util::ctime_timestamp timestamp{
+        static_cast<std::time_t>(tc.draw(any_integer<std::uint32_t>()))};
+    const auto server_id{tc.draw(any_integer<std::uint32_t>())};
+
+    events::event_storage expected_buffer;
+    const auto expected{
+        events::event::create_event<code_type::format_description>(
+            offset, timestamp, server_id, events::common_header_flag_set{},
+            post_header, body, true, expected_buffer)};
+    events::event_storage actual_buffer;
+    std::optional<events::event> actual;
+    std::string error_text;
+    try {
+      actual.emplace(events::event::create_event<code_type::format_description>(
+          offset, timestamp, server_id, events::common_header_flag_set{},
+          post_header, body, false, actual_buffer));
+    } catch (const std::exception &error) {
+      error_text = error.what();
+    }
+    require(error_text.empty(),
+            "create_event<FORMAT_DESCRIPTION>(include_checksum = false) "
+            "failed: " +
+                error_text);
+    require(*actual == expected &&
+                std::ranges::equal(actual_buffer, expected_buffer),
+            "include_checksum = false gives a different FORMAT_DESCRIPTION:\n" +
+                to_string(*actual) + "\ninstead of\n" + to_string(expected));
+  });
+}
+
+// a parsed event that is encoded again must carry the CRC32 of its new
+// bytes, not the CRC32 it was parsed with: parsing normalises some fields
+// (here: the bytes after the terminating NUL of the 50-byte server_version
+// of a FORMAT_DESCRIPTION, which encode_to() writes as zeros), so the stored
+// CRC no longer matches (Tomislav PBT-027; the round trips above never
+// re-encode a parsed event)
+BOOST_AUTO_TEST_CASE(EventReencodedParsedEventHasValidChecksum) {
+  run_property([](hegel::TestCase &tc) {
+    // server_version occupies bytes 21..70: common header (19 bytes), then
+    // binlog_version (2 bytes)
+    static constexpr std::size_t server_version_offset{
+        events::default_common_header_length + sizeof(std::uint16_t)};
+    static constexpr std::size_t server_version_length{50U};
+    const auto sample{tc.draw("sample", format_description_events())};
+    const auto version_length{std::size(
+        sample.generated.get_post_header<code_type::format_description>()
+            .get_readable_server_version())};
+    const auto position{tc.draw(
+        "position",
+        gs::integers<std::size_t>(
+            {.min_value = server_version_offset + version_length + 1U,
+             .max_value = server_version_offset + server_version_length - 1U}))};
+    const auto value{tc.draw(
+        "value", gs::integers<std::uint8_t>({.min_value = 1U, .max_value = 255U}))};
+
+    std::vector<std::byte> bytes(std::cbegin(sample.buffer),
+                                 std::cend(sample.buffer));
+    bytes.at(position) = std::byte{value};
+    const auto payload_size{std::size(bytes) - events::default_footer_length};
+    const events::footer_updatable_view footer_uv{util::byte_span{
+        std::next(std::data(bytes), static_cast<std::ptrdiff_t>(payload_size)),
+        events::default_footer_length}};
+    footer_uv.set_crc_raw(util::calculate_crc32(
+        util::const_byte_span{std::data(bytes), payload_size}));
+
+    const auto parsed{parse_or_reject(
+        make_context(sample.encoded_server_version, sample.with_checksum),
+        bytes)};
+    if (!parsed.has_value()) {
+      // refusing the non-zero padding is a correct answer as well
+      return;
+    }
+    std::vector<std::byte> reencoded(parsed->calculate_encoded_size());
+    util::byte_span destination{reencoded};
+    parsed->encode_to(destination);
+    require(has_valid_footer_crc(reencoded),
+            "the re-encoded event carries a stale CRC32 (byte " +
+                std::to_string(position) + " was " +
+                std::to_string(static_cast<unsigned int>(value)) +
+                " and is now " +
+                std::to_string(
+                    std::to_integer<unsigned int>(reencoded.at(position))) +
+                ")");
+  });
+}
+
+// the gtid_log_body constructor takes every optional field independently;
+// whatever it accepts must survive encoding. encode_to() writes the original
+// server version and the commit group ticket only after an immediate server
+// version, so a body without one loses them (Tomislav PBT-087; the
+// generator above only sets them together with the immediate server
+// version)
+BOOST_AUTO_TEST_CASE(EventGtidLogBodyOptionalFieldsSurviveEncoding) {
+  run_property([](hegel::TestCase &tc) {
+    const auto immediate_commit_timestamp{draw_time_point(tc)};
+    const auto original_commit_timestamp{
+        draw_optional<util::high_resolution_time_point>(tc, draw_time_point)};
+    const auto transaction_length{tc.draw(any_integer<std::uint64_t>())};
+    const auto immediate_server_version{
+        draw_optional<util::semantic_version>(tc, draw_recorded_server_version)};
+    const auto original_server_version{
+        draw_optional<util::semantic_version>(tc, draw_recorded_server_version)};
+    const auto commit_group_ticket{draw_optional<std::uint64_t>(
+        tc, [](const hegel::TestCase &inner_tc) {
+          return inner_tc.draw(gs::integers<std::uint64_t>(
+              {.min_value = 0ULL,
+               .max_value = std::numeric_limits<std::uint64_t>::max() - 1ULL}));
+        })};
+    const events::gtid_log_body body{immediate_commit_timestamp,
+                                     original_commit_timestamp,
+                                     transaction_length,
+                                     immediate_server_version,
+                                     original_server_version,
+                                     commit_group_ticket};
+    std::vector<std::byte> encoded(body.calculate_encoded_size());
+    util::byte_span destination{encoded};
+    body.encode_to(destination);
+    const events::gtid_log_body parsed{util::const_byte_span{encoded}};
+    require(parsed == body,
+            std::string{"the parsed body differs: immediate server version "} +
+                (body.has_immediate_server_version() ? "set" : "unset") +
+                ", original server version " +
+                (body.has_original_server_version() ? "set" : "unset") +
+                " -> " +
+                (parsed.has_original_server_version() ? "set" : "unset") +
+                ", commit group ticket " +
+                (body.has_commit_group_ticket() ? "set" : "unset") + " -> " +
+                (parsed.has_commit_group_ticket() ? "set" : "unset"));
+  });
+}
+
+// the CRC in the event log is "0x" followed by 8 hex digits (or 8 hex digits
+// without the prefix), never zero-padded in front of the prefix: 0x1234 is
+// not "000x1234", 0 is not "00000000" next to "0x0000abcd"
+// (Tomislav PBT-093)
+BOOST_AUTO_TEST_CASE(EventReadableCrcIsZeroPaddedHex) {
+  run_property([](hegel::TestCase &tc) {
+    const auto crc{tc.draw(
+        "crc", gs::one_of({any_integer<std::uint32_t>(),
+                           gs::integers<std::uint32_t>(
+                               {.min_value = 0U, .max_value = 0xFFFFU})}))};
+    static constexpr std::string_view digits{"0123456789abcdef"};
+    static constexpr std::size_t number_of_digits{2U * sizeof crc};
+    std::string hex_digits;
+    for (std::size_t index{0U}; index < number_of_digits; ++index) {
+      const auto shift{(number_of_digits - 1U - index) * 4U};
+      hex_digits += digits[(crc >> shift) & 0xFU];
+    }
+    const auto actual{events::footer_view_base::get_readable_crc_from_raw(crc)};
+    require(actual == "0x" + hex_digits || actual == hex_digits,
+            "CRC " + std::to_string(crc) + " is shown as '" + actual +
+                "' instead of '0x" + hex_digits + "'");
+  });
+}
+
+// ---------------------------------------------------------------------------
+// binlog names (gaps found by Tomislav's suite)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// the largest sequence number MySQL gives a binlog (MAX_LOG_UNIQUE_FN_EXT,
+// sql/binlog.cc); the extension is printed with "%06lu", so after
+// binlog.999999 comes binlog.1000000
+constexpr std::uint32_t max_mysql_binlog_sequence_number{0x7FFFFFFFU};
+constexpr std::uint32_t max_six_digit_sequence_number{999'999U};
+
+[[nodiscard]] std::string mysql_binlog_name(std::string_view base,
+                                            std::uint32_t sequence_number) {
+  std::ostringstream stream;
+  stream << base << '.' << std::setfill('0') << std::setw(6)
+         << sequence_number;
+  return stream.str();
+}
+
+[[nodiscard]] gs::Generator<std::string> binlog_base_names() {
+  return gs::from_regex("[a-zA-Z0-9_-]{1,40}", true);
+}
+
+} // namespace
+
+// every name MySQL gives a binlog (a ROTATE from the source) is parsed back
+// into its base name and sequence number and printed back unchanged, and
+// next() continues past 999999 (Tomislav PBT-015; the other generators
+// here and the binlog name model in config_value_property_test stop at
+// 999999, and EventBinlogNameSequenceNumberLimit in event_test asserts the
+// 6-digit limit)
+BOOST_AUTO_TEST_CASE(BinlogNameAcceptsEveryMysqlSequenceNumber) {
+  run_property([](hegel::TestCase &tc) {
+    const auto base{tc.draw("base", binlog_base_names())};
+    const auto sequence_number{tc.draw(
+        "sequence_number",
+        gs::one_of({gs::integers<std::uint32_t>(
+                        {.min_value = 1U,
+                         .max_value = max_mysql_binlog_sequence_number}),
+                    gs::integers<std::uint32_t>(
+                        {.min_value = max_six_digit_sequence_number - 2U,
+                         .max_value = max_six_digit_sequence_number + 2U})}))};
+    const auto text{mysql_binlog_name(base, sequence_number)};
+    std::optional<events::composite_binlog_name> parsed;
+    std::string error_text;
+    try {
+      parsed.emplace(events::composite_binlog_name::parse(text));
+    } catch (const std::invalid_argument &error) {
+      error_text = error.what();
+    }
+    require(error_text.empty(), "'" + text + "' is rejected: " + error_text);
+    require(parsed->get_base_name() == base &&
+                parsed->get_sequence_number() == sequence_number,
+            "'" + text + "' is parsed as '" + parsed->get_base_name() + "' / " +
+                std::to_string(parsed->get_sequence_number()));
+    require(parsed->str() == text,
+            "'" + text + "' is printed back as '" + parsed->str() + "'");
+    if (sequence_number < max_mysql_binlog_sequence_number) {
+      std::optional<events::composite_binlog_name> following;
+      try {
+        following.emplace(parsed->next());
+      } catch (const std::invalid_argument &error) {
+        error_text = error.what();
+      }
+      require(error_text.empty(),
+              "there is no binlog after '" + text + "': " + error_text);
+      require(following->str() ==
+                  mysql_binlog_name(base, sequence_number + 1U),
+              "the binlog after '" + text + "' is '" + following->str() + "'");
+    }
+  });
+}
+
+// binlog.index holds one name per line and the names become file / object
+// names: a base name with a line feed, a carriage return or a NUL byte must
+// be refused, both when constructed (rewrite.base_file_name) and when
+// parsed (a ROTATE from the source) (Tomislav PBT-016, PBS-131; the binlog
+// name model in config_value_property_test only refuses '/')
+BOOST_AUTO_TEST_CASE(BinlogNameRejectsLineBreaksAndNul) {
+  run_property([](hegel::TestCase &tc) {
+    const auto prefix{tc.draw("prefix", gs::from_regex("[a-z]{0,8}", true))};
+    const auto character{
+        tc.draw("character", gs::sampled_from({'\n', '\r', '\0'}))};
+    const auto suffix{tc.draw("suffix", gs::from_regex("[a-z.]{0,8}", true))};
+    const auto sequence_number{tc.draw(
+        "sequence_number",
+        gs::integers<std::uint32_t>(
+            {.min_value = 1U, .max_value = max_six_digit_sequence_number}))};
+    std::string base{prefix};
+    base += character;
+    base += suffix;
+    const auto label{"base name with character " +
+                     std::to_string(static_cast<int>(character)) +
+                     " at position " + std::to_string(std::size(prefix))};
+
+    bool constructor_refused{false};
+    try {
+      [[maybe_unused]] const events::composite_binlog_name name{
+          base, sequence_number};
+    } catch (const std::invalid_argument &) {
+      constructor_refused = true;
+    }
+    require(constructor_refused, label + " is accepted by the constructor");
+
+    bool parse_refused{false};
+    try {
+      [[maybe_unused]] const auto name{events::composite_binlog_name::parse(
+          mysql_binlog_name(base, sequence_number))};
+    } catch (const std::invalid_argument &) {
+      parse_refused = true;
+    }
+    require(parse_refused, label + " is accepted by parse()");
+  });
+}
+
+// operator<< zero-pads the sequence number with std::setfill('0') on the
+// caller's stream and does not restore the fill: whatever is printed after a
+// binlog name with a field width is zero-padded (Tomislav PBT-094)
+BOOST_AUTO_TEST_CASE(BinlogNamePrintingKeepsStreamFill) {
+  run_property([](hegel::TestCase &tc) {
+    const events::composite_binlog_name name{
+        tc.draw("base", binlog_base_names()),
+        tc.draw("sequence_number",
+                gs::integers<std::uint32_t>(
+                    {.min_value = 1U,
+                     .max_value = max_six_digit_sequence_number}))};
+    const auto width{
+        tc.draw("width", gs::integers<int>({.min_value = 2, .max_value = 12}))};
+    std::ostringstream stream;
+    const auto fill_before{stream.fill()};
+    stream << name;
+    const auto fill_after{stream.fill()};
+    stream << std::setw(width) << 7;
+    const auto expected{name.str() +
+                        std::string(static_cast<std::size_t>(width - 1), ' ') +
+                        "7"};
+    require(fill_after == fill_before && stream.str() == expected,
+            "printing '" + name.str() + "' changes the stream fill to '" +
+                std::string(1U, fill_after) + "': '" + stream.str() +
+                "' instead of '" + expected + "'");
+  });
+}
+
+namespace {
+
+using tagged_body =
+    binsrv::events::generic_body<binsrv::events::code_type::gtid_tagged_log>;
+
+[[nodiscard]] std::vector<std::byte>
+encode_tagged_body(const tagged_body &body) {
+  std::vector<std::byte> result(body.calculate_encoded_size());
+  util::byte_span destination{result};
+  body.encode_to(destination);
+  BOOST_REQUIRE(destination.empty());
+  return result;
+}
+
+[[nodiscard]] std::vector<std::byte> varlen_bytes(std::uint64_t value) {
+  std::vector<std::byte> result(util::calculate_varlen_int_size(value));
+  util::byte_span destination{result};
+  BOOST_REQUIRE(util::insert_varlen_int_to_byte_span_checked(destination,
+                                                             value));
+  return result;
+}
+
+} // anonymous namespace
+
+// MySQL's serialization format (libs/mysql/serialization/readme.md) lets a
+// newer server append fields after last_non_ignorable_field_id (0 for
+// GTID_TAGGED_LOG): a decoder skips the fields it does not know, using
+// serializable_field_size to find the end of the message. A body with an
+// unknown trailing field (id 12 and above) is therefore accepted, with the
+// known fields unchanged (Tomislav PBT-019)
+BOOST_AUTO_TEST_CASE(EventGtidTaggedBodySkipsUnknownTrailingFields) {
+  const util::semantic_version version{8U, 4U, 8U};
+  const tagged_body body{
+      binsrv::events::gtid_log_flag_set{},
+      binsrv::gtids::uuid{"3e11fa47-71ca-11e1-9e33-c80aa9429562"},
+      binsrv::gtids::gno_t{5U},
+      binsrv::gtids::tag{"alpha"},
+      binsrv::events::seq_no_t{1U},
+      binsrv::events::seq_no_t{2U},
+      util::microseconds_to_high_resolution_time_point(1700000000000000ULL),
+      std::nullopt,
+      std::uint64_t{100U},
+      version,
+      version,
+      std::optional<std::uint64_t>{7U}};
+  const auto encoded{encode_tagged_body(body)};
+  BOOST_REQUIRE(tagged_body{util::const_byte_span{encoded}} == body);
+
+  // <serialization version> <size> <last non-ignorable field id> <fields>
+  util::const_byte_span remainder{encoded};
+  std::uint8_t serialization_version{};
+  std::uint64_t size{};
+  BOOST_REQUIRE(util::extract_varlen_int_from_byte_span_checked(
+      remainder, serialization_version));
+  BOOST_REQUIRE(util::extract_varlen_int_from_byte_span_checked(remainder,
+                                                                size));
+  const std::vector<std::byte> known_fields{std::cbegin(remainder),
+                                            std::cend(remainder)};
+  const auto version_bytes{varlen_bytes(serialization_version)};
+
+  for (const std::uint64_t unknown_field_id :
+       {std::uint64_t{12U}, std::uint64_t{13U}, std::uint64_t{100U},
+        std::uint64_t{127U}}) {
+    for (const std::size_t data_size : {std::size_t{1U}, std::size_t{5U}}) {
+      std::vector<std::byte> rest{known_fields};
+      const auto id_bytes{varlen_bytes(unknown_field_id)};
+      rest.insert(std::end(rest), std::cbegin(id_bytes), std::cend(id_bytes));
+      rest.insert(std::end(rest), data_size, std::byte{0x5AU});
+      std::size_t new_size{std::size(version_bytes) + 1U + std::size(rest)};
+      while (std::size(version_bytes) + std::size(varlen_bytes(new_size)) +
+                 std::size(rest) !=
+             new_size) {
+        new_size = std::size(version_bytes) + std::size(varlen_bytes(new_size)) +
+                   std::size(rest);
+      }
+      std::vector<std::byte> extended{version_bytes};
+      const auto size_bytes{varlen_bytes(new_size)};
+      extended.insert(std::end(extended), std::cbegin(size_bytes),
+                      std::cend(size_bytes));
+      extended.insert(std::end(extended), std::cbegin(rest), std::cend(rest));
+
+      BOOST_TEST_INFO("unknown field id " << unknown_field_id << " with "
+                                          << data_size << " data bytes");
+      std::optional<tagged_body> parsed;
+      BOOST_CHECK_NO_THROW(parsed.emplace(util::const_byte_span{extended}));
+      if (parsed.has_value()) {
+        BOOST_CHECK(*parsed == body);
+      }
+    }
+  }
 }

@@ -42,7 +42,9 @@
 //   * on success the selected positions are exactly the leading records
 //     0, 1, ... up to the first whose minimum timestamp exceeds the target,
 //     each selected record's minimum timestamp is within the target, and the
-//     first excluded record's minimum timestamp exceeds it.
+//     first excluded record's minimum timestamp exceeds it;
+//   * binlogs without events (empty timestamp range) are never selected and
+//     never make the search succeed (Tomislav PBT-031, PBS-182).
 
 #include <algorithm>
 #include <array>
@@ -53,6 +55,7 @@
 #include <ranges>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -409,6 +412,71 @@ BOOST_AUTO_TEST_CASE(TimestampSearchSelectsLeadingRun) {
               "the first excluded record's minimum timestamp must exceed the "
               "target");
     }
+  });
+}
+
+// binlogs without events (a fetch stopped right after a rotation, a crash
+// after FLUSH BINARY LOGS) keep the epoch as their minimum timestamp (an
+// empty util::ctime_timestamp_range); the README promises only binlogs
+// that "have at least one event whose timestamp is less or equal to" the
+// target, so such binlogs are never selected and never make the search
+// succeed: with no binlog with events at or before the target the answer is
+// "Timestamp is too old" (Tomislav PBT-031, PBS-182). Model: walk the
+// records up to the first one with events after the target, selecting the
+// ones with events; 0 among the drawn minimums stands for a binlog without
+// events.
+BOOST_AUTO_TEST_CASE(TimestampSearchSkipsBinlogsWithoutEvents) {
+  run_property([](hegel::TestCase &tc) {
+    const auto mins{tc.draw(
+        "mins", gs::vectors(gs::integers<std::time_t>(
+                                {.min_value = 0,
+                                 .max_value = max_generated_timestamp}),
+                            {.min_size = 1U, .max_size = 12U}))};
+    binsrv::binlog_record_container records;
+    for (const auto min_timestamp : mins) {
+      binsrv::binlog_record record;
+      if (min_timestamp != 0) {
+        const util::ctime_timestamp min_value{min_timestamp};
+        record.timestamps = util::ctime_timestamp_range{min_value, min_value};
+      }
+      records.push_back(std::move(record));
+    }
+    const std::time_t raw_target{tc.draw(
+        "ts", gs::integers<std::time_t>(
+                  {.min_value = min_generated_timestamp,
+                   .max_value = max_generated_timestamp + 1}))};
+    const util::ctime_timestamp timestamp{raw_target};
+
+    std::vector<std::size_t> expected;
+    for (std::size_t index{0U}; index != mins.size(); ++index) {
+      if (mins[index] == 0) {
+        continue;
+      }
+      if (mins[index] > raw_target) {
+        break;
+      }
+      expected.push_back(index);
+    }
+
+    std::vector<std::size_t> selected;
+    const bool threw{timestamp_search_threw(records, timestamp, selected)};
+    require(threw == expected.empty(),
+            threw ? "the search failed although a binlog with events is at "
+                    "or before the target"
+                  : "the search succeeded although no binlog with events is "
+                    "at or before the target (" +
+                        std::to_string(selected.size()) +
+                        " binlog(s) selected)");
+    if (threw) {
+      return;
+    }
+    for (const auto position : selected) {
+      require(mins[position] != 0,
+              "binlog " + std::to_string(position) +
+                  ", which holds no events, was selected");
+    }
+    require(selected == expected,
+            "the selected positions must match the model");
   });
 }
 

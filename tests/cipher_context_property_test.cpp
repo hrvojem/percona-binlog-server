@@ -24,12 +24,19 @@
 //   reference CTR implementation (AES-ECB of a 128-bit big-endian counter);
 // - encrypting data in arbitrary pieces gives the same bytes as encrypting it
 //   in one call;
-// - decrypting from arbitrary offsets gives back the original data.
+// - decrypting from arbitrary offsets gives back the original data;
+// - create_with_offset() accepts every spelling of a CTR cipher name that the
+//   plain constructor and the storage configuration validation accept, and
+//   rejects non-CTR ciphers whatever the offset;
+// - every cipher name is_cipher_name_supported() reports as supported (the
+//   keyring validates KEK ciphers with it) can actually be used.
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <iterator>
 #include <limits>
 #include <set>
@@ -51,6 +58,8 @@
 
 #include "opensslpp/cipher_context.hpp"
 #include "opensslpp/cipher_context_fwd.hpp"
+#include "opensslpp/cipher_mode_type.hpp"
+#include "opensslpp/core_error.hpp"
 
 #include "util/byte_span_fwd.hpp"
 
@@ -272,5 +281,129 @@ BOOST_AUTO_TEST_CASE(CipherContextDecryptionAtOffsetsRoundTrips) {
     require(decrypted == plaintext,
             "decrypting in pieces gives " + to_hex(decrypted) +
                 " instead of " + to_hex(plaintext));
+  });
+}
+
+// OpenSSL cipher names are case-insensitive: the plain constructor and the
+// storage configuration validation (encryption_config::validate(), which
+// only checks get_mode() == ctr) accept 'Aes-256-Ctr' as well as
+// 'AES-256-CTR'. Every encrypted write after the binlog magic and every
+// encrypted read goes through create_with_offset() with an offset > 0, so it
+// must accept the same spellings and produce the same key stream
+// (Tomislav PBT-012)
+BOOST_AUTO_TEST_CASE(CipherContextOffsetAcceptsAnySpellingOfTheCipherName) {
+  run_property([](hegel::TestCase &tc) {
+    const auto cipher{tc.draw("cipher", ctr_ciphers())};
+    const auto lower_case_mask{
+        tc.draw("lower_case_mask", gs::integers<std::uint32_t>())};
+    std::string spelling{cipher};
+    for (std::size_t index{0U}; index < std::size(spelling); ++index) {
+      if (((lower_case_mask >> index) & 1U) != 0U) {
+        spelling[index] = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(spelling[index])));
+      }
+    }
+    tc.note("cipher spelling = '" + spelling + "'");
+    // what encryption_config::validate() checks
+    tc.assume(opensslpp::cipher_context::get_mode(spelling) ==
+              opensslpp::cipher_mode_type::ctr);
+    const auto key{draw_key(tc, cipher)};
+    const auto iv{draw_iv(tc)};
+    const auto offset{tc.draw(
+        "offset", gs::integers<std::uint64_t>(
+                      {.min_value = 1U, .max_value = 1ULL << 40U}))};
+    const auto plaintext{to_bytes(tc.draw("plaintext", data()))};
+
+    const auto expected{process_at_offset(
+        opensslpp::cipher_context_operation_type::encryption, cipher, key, iv,
+        offset, plaintext)};
+    byte_vector actual;
+    std::string error_text;
+    try {
+      actual = process_at_offset(
+          opensslpp::cipher_context_operation_type::encryption, spelling, key,
+          iv, offset, plaintext);
+    } catch (const opensslpp::core_error &error) {
+      error_text = error.what();
+    }
+    require(error_text.empty(), "create_with_offset(" +
+                                    std::to_string(offset) + ") rejects '" +
+                                    spelling + "', which the constructor and "
+                                               "the configuration accept: " +
+                                    error_text);
+    require(actual == expected, "'" + spelling + "' encrypts to " +
+                                    to_hex(actual) + ", '" + cipher +
+                                    "' to " + to_hex(expected));
+  });
+}
+
+// create_with_offset() only implements CTR (it moves the counter); a non-CTR
+// cipher must be refused at every offset, not only at offsets > 0 (offset 0
+// returns early, before the mode check) (Tomislav PBT-014)
+BOOST_AUTO_TEST_CASE(CipherContextOffsetRejectsNonCtrCiphersAtEveryOffset) {
+  run_property([](hegel::TestCase &tc) {
+    const auto cipher{tc.draw(
+        "cipher", gs::sampled_from(std::vector<std::string>{
+                      "AES-128-ECB", "AES-256-ECB", "AES-128-CBC",
+                      "AES-256-CBC", "AES-128-GCM", "AES-256-GCM"}))};
+    const auto key{draw_key(tc, cipher)};
+    const byte_vector iv(
+        opensslpp::cipher_context::get_iv_size_in_bytes(cipher), std::byte{});
+    const auto offset{tc.draw(
+        "offset",
+        gs::one_of({gs::just(std::uint64_t{0U}),
+                    gs::integers<std::uint64_t>(
+                        {.min_value = 1U, .max_value = 1ULL << 40U})}))};
+    bool rejected{false};
+    try {
+      [[maybe_unused]] const auto context{
+          opensslpp::cipher_context::create_with_offset(
+              offset, opensslpp::cipher_context_operation_type::encryption,
+              cipher, util::const_byte_span{key}, util::const_byte_span{iv})};
+    } catch (const opensslpp::core_error &) {
+      rejected = true;
+    }
+    require(rejected, "create_with_offset(" + std::to_string(offset) +
+                          ") accepts the non-CTR cipher '" + cipher + "'");
+  });
+}
+
+// the keyring validates a KEK cipher with is_cipher_name_supported() and
+// uses it only when the first encrypted binlog is created: every name it
+// accepts must give a working context with key / IV of the sizes the static
+// getters report. OpenSSL 3 knows the legacy ciphers (DES, Blowfish, CAST5,
+// SEED, RC2, IDEA) by name, but PBS never loads the legacy provider, so they
+// cannot be initialised (Tomislav PBT-013)
+BOOST_AUTO_TEST_CASE(CipherContextSupportedCipherNamesAreUsable) {
+  run_property([](hegel::TestCase &tc) {
+    const auto cipher{tc.draw(
+        "cipher",
+        gs::sampled_from(std::vector<std::string>{
+            "AES-128-ECB", "AES-256-CBC", "AES-128-CTR", "AES-256-GCM",
+            "ARIA-128-CBC", "CAMELLIA-256-ECB", "SM4-CBC", "DES-EDE3-CBC",
+            "DES-EDE3-ECB", "DES-CBC", "DES-ECB", "BF-CBC", "BF-ECB",
+            "CAST5-CBC", "CAST5-ECB", "SEED-CBC", "SEED-ECB", "RC2-CBC",
+            "RC2-ECB", "IDEA-CBC", "IDEA-ECB"}))};
+    tc.assume(opensslpp::cipher_context::is_cipher_name_supported(cipher));
+    const byte_vector key(
+        opensslpp::cipher_context::get_key_size_in_bytes(cipher),
+        std::byte{0x11U});
+    const byte_vector iv(opensslpp::cipher_context::get_iv_size_in_bytes(cipher),
+                         std::byte{0x22U});
+    std::string error_text;
+    try {
+      const opensslpp::cipher_context context{
+          opensslpp::cipher_context_operation_type::encryption, cipher,
+          util::const_byte_span{key}, util::const_byte_span{iv}};
+      if (context.is_empty()) {
+        error_text = "empty context";
+      }
+    } catch (const std::exception &error) {
+      error_text = error.what();
+    }
+    require(error_text.empty(), "'" + cipher +
+                                    "' is reported as supported but cannot be "
+                                    "used: " +
+                                    error_text);
   });
 }

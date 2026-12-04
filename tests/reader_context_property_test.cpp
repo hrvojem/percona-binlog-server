@@ -48,7 +48,12 @@
 //   defect, never accepted and never crashing;
 // - resuming from a stored binlog name and position (as after a restart)
 //   accepts the continuation the server sends, with its preamble reported as
-//   info-only.
+//   info-only;
+// - findings of Tomislav's suite: the preamble of a binlog ends at a
+//   transaction boundary (PBT-020), a GTID event with the artificial flag is
+//   rejected like every other artificial event inside a binlog (PBT-021),
+//   and an event that ends exactly at 4 GiB (next_event_position 0 after the
+//   wrap-around) is accepted like every other wrapped position (PBT-023).
 
 #include <algorithm>
 #include <array>
@@ -637,7 +642,14 @@ void require_valid_stream_accepted(const encoded_stream &stream,
     const bool expected_boundary{event.last_of_transaction ||
                                  event.role == event_role::rotate ||
                                  event.role == event_role::stop};
-    require(context.is_at_transaction_boundary() == expected_boundary,
+    // whether the preamble (FORMAT_DESCRIPTION / PREVIOUS_GTIDS_LOG) ends at
+    // a transaction boundary is checked on its own by
+    // ReaderContextReportsBoundaryAfterPreamble, so that this oracle holds
+    // both before and after that is fixed (Tomislav PBT-020)
+    const bool preamble{event.role == event_role::format_description ||
+                        event.role == event_role::previous_gtids};
+    require(preamble ||
+                context.is_at_transaction_boundary() == expected_boundary,
             label + (expected_boundary
                          ? "no transaction boundary reported after it"
                          : "a transaction boundary reported after it"));
@@ -991,7 +1003,10 @@ apply_defect(encoded_stream &stream, const defect &value) {
   case defect_kind::zero_next_position:
     write_header_field(bytes, header::next_event_position_offset,
                        std::uint32_t{0U});
-    message = "next event position in the event common header cannot be zero";
+    // "... cannot be zero" today; once an event ending exactly at 4 GiB is
+    // accepted (Tomislav PBT-023, ReaderContextAcceptsEventEndingAt4GiB) a
+    // zero is still rejected, as an "unexpected next event position"
+    message = "next event position in the event common header";
     break;
   case defect_kind::wrong_next_position:
     write_header_field(bytes, header::next_event_position_offset,
@@ -1207,5 +1222,143 @@ BOOST_AUTO_TEST_CASE(ReaderContextRejectsTargetedDefectsCleanly) {
               label + "the defective event was accepted");
     }
     require(false, "the defective stream was accepted");
+  });
+}
+
+// the preamble of a binlog (FORMAT_DESCRIPTION, PREVIOUS_GTIDS_LOG) ends
+// between transactions, as ROTATE / STOP do: the collector passes
+// is_at_transaction_boundary() to storage::write_event(), and the storage
+// flushes, checkpoints and (on a read timeout) keeps only the data up to the
+// last boundary, so a preamble that is not reported as one stays buffered
+// until the first transaction ends, and a fetch that stops before that
+// leaves the new binlog holding only the 4-byte magic (Tomislav PBT-020)
+BOOST_AUTO_TEST_CASE(ReaderContextReportsBoundaryAfterPreamble) {
+  run_property([](hegel::TestCase &tc) {
+    const auto spec{tc.draw("stream", stream_specs())};
+    const auto stream{encode_stream(spec)};
+    auto context{make_context(stream)};
+    for (std::size_t index{0U}; index < std::size(stream.events); ++index) {
+      const auto &event{stream.events[index]};
+      const events::event_view event_v{*context,
+                                       util::const_byte_span{event.bytes}};
+      [[maybe_unused]] const auto info_only{
+          context->process_event_view(event_v)};
+      if (event.role == event_role::previous_gtids) {
+        require(context->is_at_transaction_boundary(),
+                "event " + std::to_string(index + 1U) +
+                    ": no transaction boundary reported after the preamble "
+                    "of a binlog");
+      }
+    }
+  });
+}
+
+// the artificial flag is refused on every event inside a binlog (the
+// targeted 'artificial_*' defects), so also on the GTID event that starts a
+// transaction (Tomislav PBT-021)
+BOOST_AUTO_TEST_CASE(ReaderContextRejectsArtificialGtidEvent) {
+  run_property([](hegel::TestCase &tc) {
+    const auto spec{tc.draw("stream", stream_specs())};
+    auto stream{encode_stream(spec)};
+    std::vector<std::size_t> candidates;
+    for (std::size_t index{0U}; index < std::size(stream.events); ++index) {
+      if (stream.events[index].role == event_role::gtid) {
+        candidates.push_back(index);
+      }
+    }
+    tc.assume(!candidates.empty());
+    const auto target{candidates[tc.draw(
+        "gtid_event",
+        gs::integers<std::size_t>(
+            {.min_value = 0U, .max_value = std::size(candidates) - 1U}))]};
+    auto &bytes{stream.events[target].bytes};
+    add_flags(bytes, static_cast<std::uint16_t>(
+                         events::common_header_flag_type::artificial));
+    if (stream.with_checksum) {
+      write_crc(bytes);
+    }
+
+    auto context{make_context(stream)};
+    for (std::size_t index{0U}; index < std::size(stream.events); ++index) {
+      const auto label{"event " + std::to_string(index + 1U) + ": "};
+      try {
+        const events::event_view event_v{
+            *context, util::const_byte_span{stream.events[index].bytes}};
+        [[maybe_unused]] const auto info_only{
+            context->process_event_view(event_v)};
+      } catch (const std::logic_error &e) {
+        const std::string what{e.what()};
+        require(index == target, label + "rejected instead of event " +
+                                     std::to_string(target + 1U) + ": " +
+                                     what);
+        require(what.find("artificial") != std::string::npos,
+                label + "rejected with '" + what +
+                    "', which does not name the artificial flag");
+        return;
+      }
+      require(index != target,
+              label + "a GTID event with the artificial flag was accepted");
+    }
+    require(false, "the stream with an artificial GTID event was accepted");
+  });
+}
+
+// a binlog can grow past 4 GiB (one transaction larger than
+// max_binlog_size), and next_event_position is then stored modulo 2^32; the
+// reader accepts every wrapped position, so it must also accept the event
+// that ends exactly at 4 GiB, whose next_event_position is 0 (Tomislav
+// PBT-023). Streaming resumes (position-based mode) just before 4 GiB, so
+// that a chosen event of the continuation ends exactly there.
+BOOST_AUTO_TEST_CASE(ReaderContextAcceptsEventEndingAt4GiB) {
+  run_property([](hegel::TestCase &tc) {
+    auto spec{tc.draw("stream", stream_specs())};
+    spec.gtid_mode = false;
+    spec.binlogs.resize(1U);
+    tc.assume(!spec.binlogs.front().transactions.empty());
+    // the continuation from the first transaction on: artificial ROTATE,
+    // pseudo FORMAT_DESCRIPTION, the transactions and the closing event
+    auto stream{encode_stream(spec, std::size_t{0U})};
+    static constexpr std::size_t first_moved_event{2U};
+    tc.assume(std::size(stream.events) > first_moved_event);
+    const auto start_position{
+        read_next_position(stream.events[first_moved_event].bytes) -
+        read_event_size(stream.events[first_moved_event].bytes)};
+    const auto ending_event{tc.draw(
+        "event_ending_at_4GiB",
+        gs::integers<std::size_t>({.min_value = first_moved_event,
+                                   .max_value = std::size(stream.events) -
+                                                1U}))};
+    static constexpr std::uint64_t four_gib{1ULL << 32U};
+    const std::uint64_t span{
+        read_next_position(stream.events[ending_event].bytes) -
+        start_position};
+    const auto resume_position{static_cast<std::uint32_t>(four_gib - span)};
+    const std::uint32_t delta{resume_position - start_position};
+
+    // the artificial ROTATE names the resume position (post header), every
+    // other event is moved by 'delta' (positions wrap modulo 2^32)
+    auto &rotate_bytes{stream.events.front().bytes};
+    write_header_field(rotate_bytes, header::size_in_bytes,
+                       std::uint64_t{resume_position});
+    if (stream.with_checksum) {
+      write_crc(rotate_bytes);
+    }
+    for (std::size_t index{first_moved_event};
+         index < std::size(stream.events); ++index) {
+      auto &bytes{stream.events[index].bytes};
+      write_header_field(bytes, header::next_event_position_offset,
+                         read_next_position(bytes) + delta);
+      if (stream.with_checksum) {
+        write_crc(bytes);
+      }
+    }
+    require(read_next_position(stream.events[ending_event].bytes) == 0U,
+            "test setup: the chosen event does not end at 4 GiB");
+
+    const events::composite_binlog_name first_binlog{binlog_base_name, 1U};
+    auto context{
+        make_context(stream, first_binlog.str(), resume_position)};
+    // the artificial ROTATE and the pseudo FORMAT_DESCRIPTION are info-only
+    require_valid_stream_accepted(stream, *context, first_moved_event);
   });
 }

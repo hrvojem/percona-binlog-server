@@ -35,11 +35,21 @@
 //
 // Source events always carry checksums, as the collector requires in the
 // rewrite mode.
+//
+// Findings of Tomislav's suite:
+// - a model of the collector's rewrite flow (one reader_context per
+//   connection, created with 'replication.verify_checksum'; source preamble
+//   events skipped, a local preamble generated, every other event rewritten
+//   and processed) accepts a valid source stream with verify_checksum both
+//   on and off (PBT-022, PBS-181);
+// - materializing a FORMAT_DESCRIPTION event keeps its footer in every
+//   checksum mode, since a FORMAT_DESCRIPTION event always has one (PBT-088).
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -67,6 +77,7 @@
 
 #include "binsrv/gtids/common_types.hpp"
 #include "binsrv/gtids/gtid.hpp"
+#include "binsrv/gtids/gtid_set.hpp"
 #include "binsrv/gtids/tag.hpp"
 #include "binsrv/gtids/uuid.hpp"
 
@@ -676,4 +687,272 @@ BOOST_AUTO_TEST_CASE(RewriterLimitsOfTransactionLengthAndLogicalClock) {
                           magic_size)),
                       std::logic_error);
   }
+}
+
+// ---------------------------------------------------------------------------
+// the collector's rewrite flow and FORMAT_DESCRIPTION materialization
+// (findings of Tomislav's suite)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+[[nodiscard]] events::event_storage
+make_rotate_event(bool artificial, std::uint32_t offset,
+                  std::uint32_t binlog_number, bool with_checksum) {
+  events::event_storage buffer;
+  // an artificial ROTATE has a zero timestamp (and create_event() gives it
+  // a zero next_event_position)
+  events::common_header_flag_set flags{};
+  if (artificial) {
+    flags |= events::common_header_flag_type::artificial;
+  }
+  [[maybe_unused]] const auto rotate{
+      events::event::create_event<code_type::rotate>(
+          offset,
+          artificial ? util::ctime_timestamp{}
+                     : util::ctime_timestamp{1700000000},
+          server_id, flags,
+          events::generic_post_header<code_type::rotate>{
+              events::magic_binlog_offset},
+          events::generic_body<code_type::rotate>{
+              events::composite_binlog_name{"binlog", binlog_number}},
+          with_checksum, buffer)};
+  return buffer;
+}
+
+// a FORMAT_DESCRIPTION event, which always has a footer, announcing CRC32 or
+// no checksums
+[[nodiscard]] events::event_storage
+make_format_description_event(std::uint32_t offset, bool checksum_algorithm) {
+  events::event_storage buffer;
+  [[maybe_unused]] const auto format_description{
+      events::event::create_event<code_type::format_description>(
+          offset, util::ctime_timestamp{1700000000}, server_id, {},
+          events::generic_post_header<code_type::format_description>{
+              events::default_binlog_version, server_version,
+              util::ctime_timestamp{1700000000},
+              events::default_common_header_length,
+              events::reader_context::get_hardcoded_post_header_lengths(
+                  server_version.get_encoded())},
+          events::generic_body<code_type::format_description>{
+              checksum_algorithm ? events::checksum_algorithm_type::crc32
+                                 : events::checksum_algorithm_type::off},
+          true, buffer)};
+  return buffer;
+}
+
+[[nodiscard]] events::event_storage
+make_previous_gtids_event(std::uint32_t offset, bool with_checksum) {
+  events::event_storage buffer;
+  [[maybe_unused]] const auto previous_gtids{
+      events::event::create_event<code_type::previous_gtids_log>(
+          offset, util::ctime_timestamp{1700000000}, server_id, {}, {},
+          events::generic_body<code_type::previous_gtids_log>{
+              binsrv::gtids::gtid_set{}},
+          with_checksum, buffer)};
+  return buffer;
+}
+
+struct source_stream_event {
+  events::event_storage bytes;
+  bool last_of_transaction;
+};
+
+// what a CRC32 source sends from the start of its first binlog: for every
+// source binlog an artificial ROTATE, FORMAT_DESCRIPTION and
+// PREVIOUS_GTIDS_LOG, its transactions, and a closing ROTATE before the
+// next binlog
+[[nodiscard]] std::vector<source_stream_event>
+make_source_stream(const std::vector<source_transaction> &transactions) {
+  std::vector<source_stream_event> result;
+  std::uint64_t event_seed{0U};
+  for (std::size_t index{0U}; index < std::size(transactions); ++index) {
+    const auto &transaction{transactions[index]};
+    const auto binlog_number{
+        static_cast<std::uint32_t>(transaction.source_binlog + 1U)};
+    if (index == 0U ||
+        transaction.source_binlog != transactions[index - 1U].source_binlog) {
+      if (index != 0U) {
+        result.push_back(
+            {.bytes = make_rotate_event(false, 0U, binlog_number, true),
+             .last_of_transaction = false});
+      }
+      result.push_back(
+          {.bytes = make_rotate_event(true, 0U, binlog_number, true),
+           .last_of_transaction = false});
+      const auto format_description{make_format_description_event(
+          static_cast<std::uint32_t>(magic_size), true)};
+      result.push_back(
+          {.bytes = format_description, .last_of_transaction = false});
+      result.push_back({.bytes = make_previous_gtids_event(
+                            static_cast<std::uint32_t>(
+                                magic_size + std::size(format_description)),
+                            true),
+                        .last_of_transaction = false});
+    }
+    result.push_back({.bytes = make_gtid_event(transaction),
+                      .last_of_transaction =
+                          transaction.other_event_sizes.empty()});
+    for (std::size_t event_index{0U};
+         event_index < std::size(transaction.other_event_sizes);
+         ++event_index) {
+      result.push_back(
+          {.bytes = make_other_event(
+               transaction.other_event_sizes[event_index], event_seed++),
+           .last_of_transaction =
+               event_index + 1U == std::size(transaction.other_event_sizes)});
+    }
+  }
+  return result;
+}
+
+} // anonymous namespace
+
+// A model of operations::collector_context in the rewrite mode (GTID
+// replication; receive_binlog_events() and rewrite_and_process_binlog_event()):
+// - one reader_context per connection, created with
+//   'replication.verify_checksum' on an empty storage, and every received
+//   event is viewed with it before anything else is done;
+// - source ROTATE / FORMAT_DESCRIPTION / PREVIOUS_GTIDS_LOG / STOP events are
+//   skipped (an artificial ROTATE starts a new remote logical clock);
+// - before the first transaction event (fresh context), and at a transaction
+//   boundary once 'rewrite.file_size' is reached, a local ROTATE (not for the
+//   first file), ROTATE(artificial), FORMAT_DESCRIPTION (CRC32) and
+//   PREVIOUS_GTIDS_LOG are generated with the context's footer expectation,
+//   as operations::generate_*_event() do, and processed;
+// - every other event is rewritten at the local position and processed.
+// The context must accept everything (otherwise fetch / pull stops), with
+// verify_checksum on and off, and report a boundary after every transaction
+// (Tomislav PBT-022, PBS-181: with verify_checksum off the first source GTID
+// event is viewed without its footer, before the generated
+// FORMAT_DESCRIPTION turns footers on, and its CRC32 is taken for body).
+BOOST_AUTO_TEST_CASE(RewriterCollectorFlowAcceptsSourceStream) {
+  run_property([](hegel::TestCase &tc) {
+    const auto transactions{tc.draw("transactions", source_transactions())};
+    tc.assume(!transactions.empty());
+    const auto verify_checksum{tc.draw("verify_checksum", gs::booleans())};
+    const auto file_size{tc.draw(
+        "file_size", gs::integers<std::size_t>({.min_value = 100U,
+                                                .max_value = 3000U}))};
+    const auto source{make_source_stream(transactions)};
+
+    events::reader_context context{server_version.get_encoded(),
+                                   verify_checksum,
+                                   binsrv::replication_mode_type::gtid, "",
+                                   0U};
+    const auto process{[&context](const events::event_view &event_v) {
+      [[maybe_unused]] const auto info_only{
+          context.process_event_view(event_v)};
+    }};
+    events::transaction_dependency_translator translator;
+    translator.continue_from(0U);
+    std::uint64_t position{0U};
+    std::uint32_t local_binlog_number{0U};
+
+    for (std::size_t index{0U}; index < std::size(source); ++index) {
+      const auto label{"source " + describe_event(index)};
+      try {
+        const events::event_view source_v{
+            context, util::const_byte_span{source[index].bytes}};
+        const auto header_v{source_v.get_common_header_view()};
+        const auto code{header_v.get_type_code()};
+        if (code == code_type::format_description ||
+            code == code_type::previous_gtids_log ||
+            code == code_type::rotate || code == code_type::stop) {
+          if (code == code_type::rotate &&
+              header_v.get_flags().has_element(
+                  events::common_header_flag_type::artificial) &&
+              !context.is_fresh()) {
+            translator.start_remote_binlog();
+          }
+          continue;
+        }
+
+        if (context.is_fresh() || (context.is_at_transaction_boundary() &&
+                                   position >= file_size)) {
+          if (!context.is_fresh()) {
+            translator.start_local_binlog();
+            const auto rotate{make_rotate_event(
+                false, static_cast<std::uint32_t>(position),
+                local_binlog_number + 1U, context.is_footer_expected())};
+            process(events::event_view{context, util::const_byte_span{rotate}});
+          }
+          ++local_binlog_number;
+          const auto artificial_rotate{
+              make_rotate_event(true, static_cast<std::uint32_t>(magic_size),
+                                local_binlog_number,
+                                context.is_footer_expected())};
+          process(events::event_view{context,
+                                     util::const_byte_span{artificial_rotate}});
+          const auto format_description{make_format_description_event(
+              static_cast<std::uint32_t>(magic_size), true)};
+          process(events::event_view{
+              context, util::const_byte_span{format_description}});
+          position = magic_size + std::size(format_description);
+          const auto previous_gtids{make_previous_gtids_event(
+              static_cast<std::uint32_t>(position), true)};
+          process(events::event_view{context,
+                                     util::const_byte_span{previous_gtids}});
+          position += std::size(previous_gtids);
+        }
+
+        events::event_storage buffer;
+        const events::event_view rewritten_v{
+            events::rewriter::rewrite(translator, source_v, buffer, position)};
+        process(rewritten_v);
+        position += rewritten_v.get_total_size();
+      } catch (const std::exception &e) {
+        throw std::runtime_error{
+            label + "the rewrite flow rejected a valid source stream " +
+            "(verify_checksum " + (verify_checksum ? "on" : "off") +
+            "): " + e.what()};
+      }
+      if (source[index].last_of_transaction) {
+        require(context.is_at_transaction_boundary(),
+                label + "no transaction boundary after the last event of a "
+                        "transaction");
+      }
+    }
+  });
+}
+
+// a FORMAT_DESCRIPTION event always has a footer (event_view expects one
+// whatever its checksum_algorithm says), so materializing it in any mode,
+// force_remove_checksum included, keeps it as it is (Tomislav PBT-088;
+// latent: no caller materializes a FORMAT_DESCRIPTION that way today)
+BOOST_AUTO_TEST_CASE(RewriterMaterializedFormatDescriptionKeepsItsFooter) {
+  run_property([](hegel::TestCase &tc) {
+    const auto checksum_algorithm{
+        tc.draw("checksum_algorithm", gs::booleans())};
+    const auto mode{tc.draw(
+        "mode",
+        gs::sampled_from({events::materialization_type::force_add_checksum,
+                          events::materialization_type::force_remove_checksum,
+                          events::materialization_type::leave_checksum_as_is}))};
+    const auto source{make_format_description_event(
+        static_cast<std::uint32_t>(magic_size), checksum_algorithm)};
+    const auto context{make_context(checksum_algorithm)};
+    const events::event_view source_v{*context, util::const_byte_span{source}};
+
+    events::event_storage buffer;
+    std::string error;
+    try {
+      [[maybe_unused]] const events::event_view result_v{
+          events::rewriter::materialize(source_v, buffer, mode)};
+      [[maybe_unused]] const events::event_view parsed_v{
+          *context, util::const_byte_span{buffer}};
+    } catch (const std::exception &e) {
+      error = e.what();
+    }
+    require(error.empty(),
+            "the materialized FORMAT_DESCRIPTION event (" +
+                std::to_string(std::size(source)) + " -> " +
+                std::to_string(std::size(buffer)) +
+                " bytes) cannot be parsed: " + error);
+    require(std::ranges::equal(source, buffer),
+            "the materialized FORMAT_DESCRIPTION event differs from the "
+            "original (" +
+                std::to_string(std::size(source)) + " -> " +
+                std::to_string(std::size(buffer)) + " bytes)");
+  });
 }

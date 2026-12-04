@@ -74,7 +74,11 @@
 //   that its metadata does not cover yet, recovered by the next start (which
 //   truncates that tail) and then writing different events, never encrypts
 //   an offset twice with the same AES-CTR keystream (the XOR of the two
-//   ciphertexts must not be the XOR of the two plaintexts).
+//   ciphertexts must not be the XOR of the two plaintexts);
+// - findings of Tomislav's suite: a 'storage.checkpoint_interval' of 100
+//   years or more never flushes a transaction right away (PBT-028), and a
+//   crash while creating a binlog whose number skips some (position mode)
+//   leaves a storage that opens again (PBT-062).
 //
 // The generated events are not real binlog events, but each one starts with
 // a valid 19-byte common header (type code, event size), which is all the
@@ -4618,4 +4622,189 @@ BOOST_AUTO_TEST_CASE(StorageNeverDecryptsWithAnotherKek) {
   run_property([](hegel::TestCase &tc) {
     run_downgrade_property(tc, downgrade_kind::file_key_kek_swapped);
   });
+}
+
+// ---------------------------------------------------------------------------
+// findings of Tomislav's suite
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// sets a member of the "storage" section of a configuration file written by
+// write_config() (which has no member for it)
+void set_storage_config_member(const std::filesystem::path &config_path,
+                               std::string_view member,
+                               std::string_view member_value) {
+  std::ifstream input{config_path};
+  std::stringstream text;
+  text << input.rdbuf();
+  input.close();
+  auto parsed{boost::json::parse(text.str())};
+  parsed.as_object()["storage"].as_object()[member] =
+      std::string{member_value};
+  std::ofstream output{config_path, std::ios::trunc};
+  output << boost::json::serialize(parsed);
+  if (!output) {
+    throw std::runtime_error{"cannot rewrite the configuration file"};
+  }
+}
+
+[[nodiscard]] storage_settings plain_position_settings() {
+  return storage_settings{.s3 = std::nullopt,
+                          .gtid_mode = false,
+                          .checkpoint_size = std::nullopt,
+                          .encryption = std::nullopt,
+                          .tailing_reader_block_size = 0U,
+                          .fresh_reader_block_size = 0U,
+                          .reader_checksum = false};
+}
+
+// a 'storage.checkpoint_interval' of 100 years or more (up to the largest
+// number of days a 64-bit time_unit holds) never makes the storage flush a
+// transaction right after it was written: either the configuration is
+// refused, or nothing reaches the backend before the interval passes or the
+// buffer is flushed explicitly (Tomislav PBT-028: storage.cpp converts the
+// interval to steady_clock nanoseconds and adds it to now(), both of which
+// overflow a signed 64-bit count for intervals near 292 years and more,
+// after which every transaction is flushed at once)
+void run_long_checkpoint_interval_property(hegel::TestCase &tc) {
+  static constexpr std::uint64_t hundred_years_in_days{36500ULL};
+  // (2^64 - 1) / 86400: the most days a time_unit accepts
+  static constexpr std::uint64_t max_days{213503982334601ULL};
+  const auto days{tc.draw(
+      "checkpoint_interval_days",
+      gs::integers<std::uint64_t>(
+          {.min_value = hundred_years_in_days, .max_value = max_days}))};
+  static constexpr std::size_t max_transactions{4U};
+  const auto event_sizes{tc.draw(
+      "event_sizes",
+      gs::vectors(gs::integers<std::size_t>(
+                      {.min_value = min_event_size, .max_value = 64U}),
+                  {.min_size = 1U, .max_size = max_transactions}))};
+
+  const scratch_directory root{};
+  directory_location location{root.path() / "storage"};
+  const auto config{write_config(root.path(), location.config_members(),
+                                 plain_position_settings())};
+  const auto interval{std::to_string(days) + 'd'};
+  set_storage_config_member(config, "checkpoint_interval", interval);
+
+  binsrv::storage_ptr writer;
+  try {
+    writer = make_storage(config);
+  } catch (const std::exception &) {
+    return; // refusing an absurd interval is fine
+  }
+  const binsrv::events::composite_binlog_name name{binlog_base_name, 1U};
+  require(writer->open_binlog(name) == binsrv::open_binlog_status::created,
+          "the binlog was not created");
+  std::uint64_t seed{1ULL};
+  for (const auto size : event_sizes) {
+    const auto bytes{keystream_event_bytes(size, seed++)};
+    writer->write_event(util::const_byte_span{bytes},
+                        /*at_transaction_boundary=*/true,
+                        binsrv::gtids::gtid{},
+                        util::ctime_timestamp{std::time_t{1}}, 0ULL);
+    const auto flushed{writer->get_binlog_records().back().size};
+    require(flushed == binsrv::events::magic_binlog_offset,
+            "with checkpoint_interval '" + interval + "' a transaction was "
+            "flushed right after it was written (the binlog record holds " +
+            std::to_string(flushed) + " bytes)");
+  }
+}
+
+// a crash at any backend call while creating a binlog whose number does not
+// follow the last stored one (in position mode the source names the binlog,
+// and open_binlog() accepts any new name) leaves a storage that opens again
+// and can create that binlog: the leftovers of the interrupted creation
+// (a data object holding at most the magic, an empty metadata object) are
+// recognised as such, as they are for the binlog that follows the last one
+// (PBS-59 / PBS-109); Tomislav PBT-062: storage_core::
+// collect_interrupted_rotation_objects() looks only at name.next(), and the
+// start then fails with "storage contains an object that is not referenced
+// in the binlog index"
+void run_non_consecutive_creation_crash_property(hegel::TestCase &tc) {
+  static constexpr std::uint32_t max_skipped{5U};
+  const auto skipped{tc.draw(
+      "skipped_binlogs",
+      gs::integers<std::uint32_t>({.min_value = 1U, .max_value = max_skipped}))};
+  static constexpr std::size_t max_crash_call{8U};
+  fault_plan plan{};
+  plan.kind = fault_kind::crash;
+  plan.target_call = tc.draw(
+      "crash_call",
+      gs::integers<std::size_t>({.min_value = 1U, .max_value = max_crash_call}));
+  plan.after_call = tc.draw("crash_after_call", gs::booleans());
+  static constexpr std::size_t max_events{4U};
+  static constexpr std::size_t max_payload{64U};
+  const auto payload_sizes{tc.draw(
+      "payload_sizes",
+      gs::vectors(gs::integers<std::size_t>(
+                      {.min_value = 1U, .max_value = max_payload}),
+                  {.min_size = 0U, .max_size = max_events}))};
+
+  const auto settings{plain_position_settings()};
+  const scratch_directory root{};
+  directory_location location{root.path() / "storage"};
+  const auto config{
+      write_config(root.path(), location.config_members(), settings)};
+  const binsrv::events::composite_binlog_name first{binlog_base_name, 1U};
+  const binsrv::events::composite_binlog_name later{binlog_base_name,
+                                                    2U + skipped};
+  {
+    const auto writer{make_storage(config)};
+    require(writer->open_binlog(first) == binsrv::open_binlog_status::created,
+            "the first binlog was not created");
+    if (!payload_sizes.empty()) {
+      static_cast<void>(write_crc32_binlog(*writer, payload_sizes, 5U));
+    }
+    writer->close_binlog();
+  }
+
+  std::unique_ptr<storage_location> snapshot{};
+  plan.on_crash = [&location, &snapshot] {
+    snapshot = location.make_sibling("crash");
+    location.copy_to(*snapshot);
+  };
+  {
+    const fault_injection_scope scope{plan};
+    const auto writer{make_storage(config)};
+    plan.armed = true;
+    try {
+      static_cast<void>(writer->open_binlog(later));
+    } catch (const simulated_crash &) {
+    }
+    plan.armed = false;
+  }
+  if (!snapshot) {
+    // creating the binlog made fewer backend calls than the chosen one
+    return;
+  }
+
+  const auto crash_config{
+      write_config(root.path(), snapshot->config_members(), settings)};
+  std::string error;
+  std::string last_name;
+  try {
+    const auto reopened{make_storage(crash_config)};
+    last_name = reopened->get_current_binlog_name().str();
+    static_cast<void>(reopened->open_binlog(later));
+  } catch (const std::exception &e) {
+    error = e.what();
+  }
+  require(error.empty(),
+          "after a crash while creating " + later.str() + " after " +
+              first.str() + " the storage cannot be used again: " + error);
+  require(last_name == first.str() || last_name == later.str(),
+          "after the crash the last binlog is '" + last_name + "'");
+}
+
+} // anonymous namespace
+
+BOOST_AUTO_TEST_CASE(StorageLongCheckpointIntervalDoesNotFlushEarly) {
+  run_property(run_long_checkpoint_interval_property);
+}
+
+BOOST_AUTO_TEST_CASE(StorageCrashWhileCreatingNonConsecutiveBinlogIsRecovered) {
+  run_property(run_non_consecutive_creation_crash_property);
 }

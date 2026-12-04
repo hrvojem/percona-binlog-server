@@ -137,3 +137,30 @@ Bounds: 3 transactions, 4 binlogs, 1 restart, 1 crash, 1 kill and 1 drop.
 Unlike GTID mode, position mode has no exit that a reconnect would get past. Its only dump error, a purged or reset binlog, is permanent.
 
 The model is sensitive to the flush before a reconnect. Without it, the next artificial ROTATE carries a position PBS no longer agrees with, and TLC finds the "unexpected binlog position" exit in 7 steps.
+
+# TLA+ model of the listener reading while the collector writes
+
+`PbsListener.tla` models one replica's dump (position mode) reading the storage while the collector writes it. It covers `network_service.cpp`, `sender_context.cpp`, `sender_single_file_context.cpp`, `storage.cpp` and `storage_core.cpp`.
+
+The collector side:
+
+- A new binlog is the magic payload only, and its creation finishes the previous binlog for readers.
+- The preamble, transactions and ROTATE are buffered.
+- A checkpoint flushes up to the last transaction boundary, which the reader context marks only after a transaction or a ROTATE.
+- `close_binlog()` drops whatever is past that boundary.
+
+The reader side:
+
+- The preamble needs the first two events.
+- A finished binlog without them fails with "Failed to fetch preamble block from storage".
+- At the flushed end of the last binlog the reader waits; at the end of any other binlog it moves on.
+- The replica may reconnect from where it is.
+
+| Model | Checks | Result (2026-12-04) |
+|---|---|---|
+| `listener_nocrash` | `NoReaderError`, `GotIsPrefix` (the replica gets the stored stream in order), liveness `CatchesUp` | pass (1,505 states) |
+| `listener_crash` | the same, with one source crash right after a rotation (ticket 6's trigger) | `NoReaderError` violated: ticket 107 |
+
+In `listener_crash`, the collector closes the new binlog with only its preamble buffered, so that binlog stays magic-only. Any reader that reaches it is dropped, and so is every retry. The binary does the same: see `reader_after_source_crash_test.py`.
+
+An earlier version of this model let a checkpoint split the preamble, which gave a FORMAT_DESCRIPTION-only binlog and a different error ("Failed to determine size of PREVIOUS_GTIDS_LOG event"). The binary does not do that. With `checkpoint_size` `"1"`, every fsync slowed by 30 ms and 10 caught-up clients over 60 rotations, the two preamble events were processed 0.3 ms apart and nothing failed. The model now follows the boundary rule above.

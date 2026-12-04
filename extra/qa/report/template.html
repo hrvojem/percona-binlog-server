@@ -1,0 +1,182 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Binlog Server Bug Tickets</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+  /* Layout: one reading column; an index table first, then one section per ticket with its fields as a label/value strip. */
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --fg: #1b2330;
+    --muted: #5a6577;
+    --line: #dde2ea;
+    --accent: #1f5fa8;
+    --accent-soft: #e6eef8;
+    --code-bg: #eef1f5;
+    --sev-high: #b3261e;
+    --sev-high-bg: #fbe9e7;
+    --sev-medium: #8a5a00;
+    --sev-medium-bg: #fdf1d8;
+    --sev-low: #44546a;
+    --sev-low-bg: #e9edf2;
+    --ok: #1d6b3a;
+    --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #11151c; --surface: #171d26; --fg: #e3e8ef; --muted: #9aa5b5; --line: #2a3340;
+      --accent: #7fb0ec; --accent-soft: #1c2a3d; --code-bg: #1d2530;
+      --sev-high: #f2a49c; --sev-high-bg: #3a1c1a; --sev-medium: #e9c47a; --sev-medium-bg: #35290f;
+      --sev-low: #b3c0d1; --sev-low-bg: #242d39; --ok: #86d3a2;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #11151c; --surface: #171d26; --fg: #e3e8ef; --muted: #9aa5b5; --line: #2a3340;
+    --accent: #7fb0ec; --accent-soft: #1c2a3d; --code-bg: #1d2530;
+    --sev-high: #f2a49c; --sev-high-bg: #3a1c1a; --sev-medium: #e9c47a; --sev-medium-bg: #35290f;
+    --sev-low: #b3c0d1; --sev-low-bg: #242d39; --ok: #86d3a2;
+    color-scheme: dark;
+  }
+
+  body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.6; }
+  .page { max-width: 880px; margin: 0 auto; padding-inline: 20px; padding-block: 40px 72px; display: flex; flex-direction: column; gap: 40px; }
+  h1, h2, h3 { text-wrap: balance; line-height: 1.25; margin: 0; }
+  h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; }
+  h2 { font-size: 21px; font-weight: 600; }
+  h3 { font-size: 15px; font-weight: 600; margin-top: 8px; }
+  p, ul, ol { margin: 0; }
+  ul, ol { padding-left: 1.3em; display: flex; flex-direction: column; gap: 4px; }
+  a { color: var(--accent); }
+  code { font-family: var(--font-mono); font-size: 0.88em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+  pre { margin: 0; background: var(--code-bg); border-radius: 6px; padding: 12px 14px; overflow-x: auto; font-family: var(--font-mono); font-size: 13px; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: inherit; }
+
+  header { display: flex; flex-direction: column; gap: 10px; }
+  .eyebrow { font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  .lede { color: var(--muted); max-width: 65ch; }
+  .meta { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--muted); }
+  .meta span { font-family: var(--font-mono); }
+
+  .index-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+  tr:last-child td { border-bottom: none; }
+  td.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--muted); }
+
+  .sev { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+  .sev.high { color: var(--sev-high); background: var(--sev-high-bg); }
+  .sev.medium { color: var(--sev-medium); background: var(--sev-medium-bg); }
+  .sev.low { color: var(--sev-low); background: var(--sev-low-bg); }
+  .status { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; white-space: nowrap; border: 1px solid currentColor; }
+  .status.open { color: var(--muted); }
+  .status.fixed { color: var(--ok); }
+  .status.closed { color: var(--muted); border-style: dashed; }
+  tr.resolved td:not(:first-child) { color: var(--muted); }
+
+  .ticket { display: flex; flex-direction: column; gap: 14px; padding-top: 28px; border-top: 1px solid var(--line); scroll-margin-top: 16px; }
+  .ticket-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 16px; }
+  .ticket-head > div { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+  .ticket-id { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+  .fields { display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: 13px; }
+  .fields dt { color: var(--muted); display: inline; }
+  .fields dd { margin: 0; display: inline; font-weight: 500; }
+  .fields div { display: flex; gap: 6px; align-items: baseline; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { font: inherit; font-size: 13px; font-weight: 500; color: var(--accent); background: var(--accent-soft); border: 1px solid transparent; border-radius: 6px; padding: 5px 11px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.done { color: var(--ok); }
+  .body { display: flex; flex-direction: column; gap: 12px; min-width: 0; max-width: 72ch; }
+  details.history { font-size: 13px; color: var(--muted); }
+  details.history summary { cursor: pointer; font-weight: 500; }
+  details.history ul, details.history p { margin-top: 8px; max-width: 72ch; }
+  .verified { font-size: 13px; color: var(--muted); border-left: 3px solid var(--line); padding-left: 10px; }
+
+  @media (prefers-reduced-motion: no-preference) { button { transition: border-color 120ms ease; } }
+  @media (max-width: 520px) { h1 { font-size: 25px; } .page { padding-block: 28px 56px; } }
+</style>
+
+<div class="page">
+  {{header}}
+
+  <section aria-labelledby="index-title" style="display:flex;flex-direction:column;gap:12px">
+    <h2 id="index-title">Overview</h2>
+    <div class="index-wrap">
+      <table>
+        <thead><tr><th>#</th><th>Ticket</th><th>Priority</th><th>Status</th><th>Reached through</th></tr></thead>
+        <tbody>
+{{overview}}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 1 -->
+{{tickets}}
+
+</div>
+
+<script>
+  (function () {
+    function flash(button, label) {
+      var original = button.getAttribute('data-label') || button.textContent;
+      button.setAttribute('data-label', original);
+      button.textContent = label;
+      button.classList.add('done');
+      setTimeout(function () { button.textContent = original; button.classList.remove('done'); }, 1800);
+    }
+    function selectNode(node) {
+      var range = document.createRange();
+      range.selectNodeContents(node);
+      var selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    // description: copied as rich text (pastes formatted into Jira) with a plain-text fallback
+    document.querySelectorAll('[data-copy]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        var node = document.getElementById(button.getAttribute('data-copy'));
+        var html = node.innerHTML;
+        var text = node.innerText;
+        var attempt;
+        try {
+          if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+            attempt = navigator.clipboard.write([new ClipboardItem({
+              'text/html': new Blob([html], { type: 'text/html' }),
+              'text/plain': new Blob([text], { type: 'text/plain' })
+            })]);
+          } else {
+            attempt = navigator.clipboard.writeText(text);
+          }
+        } catch (error) {
+          attempt = Promise.reject(error);
+        }
+        attempt.then(function () { flash(button, 'Copied'); }, function () {
+          selectNode(node);
+          flash(button, 'Selected, press Ctrl+C or ⌘C');
+        });
+      });
+    });
+    // summary: plain text
+    document.querySelectorAll('[data-copy-text]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        var node = document.getElementById(button.getAttribute('data-copy-text'));
+        var attempt;
+        try { attempt = navigator.clipboard.writeText(node.innerText.trim()); }
+        catch (error) { attempt = Promise.reject(error); }
+        attempt.then(function () { flash(button, 'Copied'); }, function () {
+          selectNode(node);
+          flash(button, 'Selected, press Ctrl+C or ⌘C');
+        });
+      });
+    });
+  })();
+</script>
+
+
+
+</body></html>

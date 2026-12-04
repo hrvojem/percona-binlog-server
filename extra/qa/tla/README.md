@@ -71,7 +71,7 @@ On 2026-12-04, at 7532ed4, all 128 shapes from the `fs_consec`, `fs_gap` and `s3
 
 - **Commits:** anonymous transactions at `gtid_mode` OFF or OFF_PERMISSIVE, GTID transactions at ON_PERMISSIVE or ON. `gtid_mode` moves one step at a time.
 - **Auto-position dump:**
-  - ER 1236 when `gtid_mode` is OFF, or when the source's `gtid_purged` is not a subset of the replica's set.
+  - ER 1236 unless `gtid_mode` is ON (MySQL 8.4: "this server has GTID_MODE = ON_PERMISSIVE instead of ON"), or when the source's `gtid_purged` is not a subset of the replica's set.
   - Otherwise the dump starts at the newest binlog whose `Previous_gtids` is a subset of the replica's set and skips the transactions the replica has.
   - ER 1236 on reaching an anonymous transaction.
 - **Other source events:** FLUSH LOGS, PURGE (never a file a dump thread is reading), and restart (a new binlog on start-up).
@@ -88,10 +88,11 @@ Bounds: 3 transactions, 3 files, 3 `gtid_mode` steps from ON, 1 source restart, 
 
 | Model | Checks | Result (2026-12-04) |
 |---|---|---|
-| `pull_exitsafe` (current code) | `NoDuplicates`, `OnlySourceGtids`, `NoHoles` | pass (543,136 states) |
+| `pull_exitsafe` (current code) | `NoDuplicates`, `OnlySourceGtids`, `NoHoles` | pass (592,727 states) |
 | `pull_exit` (current code) | plus `ExitOnlyWhenHopeless` | violated, see below |
-| `pull_exitknown` (current code) | exits other than the three classes below | none (543,136 states) |
-| `pull_retry` (reconnect on dump errors) | all of the above, plus the liveness property `CatchesUp` | pass (693,774 states) |
+| `pull_exitknown` (current code) | exits other than the three classes below | none (592,727 states) |
+| `pull_exitother` (current code) | exits other than classes 1 and 3 | class 2 is reachable |
+| `pull_retry` (reconnect on dump errors) | all of the above, plus the liveness property `CatchesUp` | pass (844,164 states) |
 
 `Hopeless` means no auto-position client could ever continue. It holds in two cases:
 
@@ -100,8 +101,8 @@ Bounds: 3 transactions, 3 files, 3 `gtid_mode` steps from ON, 1 source restart, 
 
 The current code exits in three situations that are not hopeless, where a later reconnect would succeed:
 
-1. The source is at `gtid_mode=OFF` at the moment `pull` (re)connects, and later moves back up.
-2. The dump reaches an anonymous transaction (committed at OFF_PERMISSIVE) with no missing GTID after it, and the source later rotates. The next dump would start in the new file.
+1. The source is below `gtid_mode=ON` at the moment `pull` (re)connects, and later returns to ON.
+2. A dump that started at ON reaches an anonymous transaction (committed after the source stepped down to OFF_PERMISSIVE) with no missing GTID after it, and the source later rotates. The next dump would start in the new file. This class comes from the model only.
 3. The storage is empty, and the source purges between `SELECT @@GLOBAL.gtid_purged` and `COM_BINLOG_DUMP_GTID`. A reconnect re-reads `gtid_purged`.
 
-The `source_change_test` `gtid_mode` walk sees classes 1 and 2 as `pull` exits.
+In the `source_change_test` `gtid_mode` walk on MySQL 8.4.8, every `pull` exit was class 1, at OFF, OFF_PERMISSIVE and ON_PERMISSIVE.

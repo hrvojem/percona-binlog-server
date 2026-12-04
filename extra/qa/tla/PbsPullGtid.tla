@@ -20,7 +20,8 @@
 (* Source side, as MySQL does it (Binlog_sender, mysql_binlog_send):       *)
 (*  - gtid_mode OFF / OFF_PERMISSIVE commit anonymous transactions,        *)
 (*    ON_PERMISSIVE / ON commit GTID ones; gtid_mode moves one step;       *)
-(*  - auto-position: ER 1236 if gtid_mode = OFF, or if gtid_purged is not  *)
+(*  - auto-position: ER 1236 unless gtid_mode = ON ("this server has      *)
+(*    GTID_MODE = ON_PERMISSIVE instead of ON"), or if gtid_purged is not  *)
 (*    a subset of the replica's set; otherwise start at the newest binlog  *)
 (*    whose Previous_gtids is a subset of the replica's set, skip the      *)
 (*    transactions the replica has, and fail with ER 1236 on reaching an   *)
@@ -161,8 +162,8 @@ Dump ==
     /\ st = "selected"
     /\ IF ~sUp
        THEN st' = "idle" /\ UNCHANGED <<stored, buf, why, req, cf, ci, ch>>
-       ELSE IF sMode = 0
-       THEN DumpError("auto-position requires gtid_mode != OFF")
+       ELSE IF sMode # 3
+       THEN DumpError("auto-position requires gtid_mode = ON")
             /\ UNCHANGED <<req, cf, ci, ch>>
        ELSE IF ~(SrcPurged \subseteq PbsSet)
        THEN DumpError("the source purged GTIDs PBS does not have")
@@ -280,21 +281,27 @@ ExitOnlyWhenHopeless == st = "exited" => Hopeless
 
 \* the same, apart from a source at gtid_mode OFF when PBS (re)connects
 ExitOnlyWhenHopelessOrOff ==
-    st = "exited" => Hopeless \/ why = "auto-position requires gtid_mode != OFF"
+    st = "exited" => Hopeless \/ why = "auto-position requires gtid_mode = ON"
+
+\* the same, apart from classes 1 and 3 (shows whether class 2 is reachable)
+ExitOnlyWhenHopelessOrOneOrThree ==
+    st = "exited" => Hopeless \/ why = "auto-position requires gtid_mode = ON"
+                              \/ (why = "the source purged GTIDs PBS does not have"
+                                  /\ stored = <<>>)
 
 \* the same, apart from the three known classes
 ExitOnlyWhenHopelessOrKnown ==
     st = "exited" => Hopeless \/ why \in
-      {"auto-position requires gtid_mode != OFF",
+      {"auto-position requires gtid_mode = ON",
        "anonymous transaction with auto-position"}
                               \/ (why = "the source purged GTIDs PBS does not have"
                                   /\ stored = <<>>)
 
 \* once the source stops changing, PBS ends up with every GTID transaction
-\* (or has a permanent reason not to, or the source stays at gtid_mode OFF,
-\* which no auto-position replica can follow)
+\* (or has a permanent reason not to, or the source stays below gtid_mode
+\* ON, which no auto-position replica can follow)
 CatchesUp ==
-    <>[](st = "exited" \/ Hopeless \/ sMode = 0
+    <>[](st = "exited" \/ Hopeless \/ sMode # 3
          \/ SrcGtids \subseteq PbsSet)
 
 =============================================================================

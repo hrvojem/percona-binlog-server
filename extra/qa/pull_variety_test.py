@@ -100,6 +100,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import event_variety_test as variety  # noqa: E402
 import fetch_crash_test as harness  # noqa: E402
 import pull_replica_test as replication  # noqa: E402
 
@@ -417,6 +418,154 @@ def empty() -> list:
             f"SET gtid_next = 'AUTOMATIC';" for gno in range(1, 6)]
 
 
+def rows_query() -> list:
+    db = PREFIX + "rows_query"
+    statements = [
+        f"CREATE DATABASE {db};",
+        f"CREATE TABLE {db}.r (id INT AUTO_INCREMENT PRIMARY KEY, "
+        f"t LONGTEXT CHARACTER SET utf8mb4, n INT) ENGINE=InnoDB;",
+        "SET SESSION binlog_rows_query_log_events = ON;",
+    ]
+    # around the one-byte length of the ROWS_QUERY event, and far beyond
+    for index, size in enumerate((0, 150, 170, 171, 172, 173, 250, 4000,
+                                  60_000)):
+        statements.append(
+            f"INSERT INTO {db}.r (t, n) VALUES "
+            f"('{variety.multibyte(size)}', {index});")
+    statements += [
+        f"BEGIN; UPDATE {db}.r SET t = CONCAT(t, '\u017e') WHERE n < 4; "
+        f"DELETE FROM {db}.r WHERE n = 5; INSERT INTO {db}.r (t, n) VALUES "
+        f"('{variety.multibyte(30_000)}', 100); COMMIT;",
+    ]
+    return statements
+
+
+def row_metadata() -> list:
+    db = PREFIX + "row_metadata"
+    statements = [
+        "SET GLOBAL binlog_row_metadata = FULL;",
+        f"CREATE DATABASE {db};",
+        f"CREATE TABLE {db}.meta (a INT UNSIGNED NOT NULL, "
+        f"b VARCHAR(40) CHARACTER SET latin1 NOT NULL, "
+        f"c TINYINT, d ENUM('one','two','\u017eiv') DEFAULT 'one', "
+        f"e SET('r','g','\U0001F600'), "
+        f"f VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_cs, "
+        f"g CHAR(10) CHARACTER SET gbk, h GEOMETRY NOT NULL SRID 4326, "
+        f"i INT INVISIBLE DEFAULT 7, j JSON, k BIT(12), "
+        f"m MEDIUMINT UNSIGNED, n DECIMAL(30,10) UNSIGNED, "
+        f"l BIGINT UNSIGNED INVISIBLE, "
+        f"PRIMARY KEY (b, a)) ENGINE=InnoDB;",
+        variety.wide_table_sql(f"{db}.wide"),
+    ]
+    wide = "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+    for index in range(20):
+        statements.append(
+            f"INSERT INTO {db}.meta (a, b, c, d, e, f, g, h, i, j, k, m, n, "
+            f"l) VALUES ({index}, 'k{index}', -{index}, '\u017eiv', "
+            f"'r,\U0001F600', 'F\u00e9{index}', '\u4e2d', "
+            f"ST_SRID(POINT(45, {index}), 4326), {index}, "
+            f"JSON_OBJECT('i', {index}), b'101', 16777215, "
+            f"12345678901234567890.0123456789, 18446744073709551615);")
+        statements.append(
+            f"INSERT INTO {db}.wide (c000_{wide}, c003_{wide}, c005_{wide}, "
+            f"c006_{wide}, c007_{wide}, c008_{wide}) VALUES ({index}, "
+            f"'caf\u00e9', '\u017eeta', 'x,\u4e2d', "
+            f"'2026-12-03 10:00:00.123456', REPEAT('w', {index * 100}));")
+    statements += [
+        f"UPDATE {db}.meta SET i = i + 1, e = 'g', d = 'two' "
+        f"WHERE a % 2 = 0;",
+        f"UPDATE {db}.wide SET c001_{wide} = -id, c004_{wide} = "
+        f"'\U0001F600' WHERE id % 3 = 0;",
+        f"DELETE FROM {db}.meta WHERE a % 5 = 0;",
+        f"ALTER TABLE {db}.meta ALTER COLUMN i SET VISIBLE, "
+        f"ADD COLUMN o VARCHAR(5) INVISIBLE DEFAULT 'oo';",
+        f"INSERT INTO {db}.meta (a, b, h, o) VALUES (100, 'after', "
+        f"ST_SRID(POINT(1, 1), 4326), 'new');",
+        "SET GLOBAL binlog_row_metadata = MINIMAL;",
+    ]
+    return statements
+
+
+def load_data() -> list:
+    db = PREFIX + "load_data"
+    statements = [f"CREATE DATABASE {db};"]
+    statements += variety.loads(0, "STATEMENT", db, rounds=2)
+    # the same tables, loaded again in MIXED format (as rows)
+    mixed = [statement for statement in
+             variety.loads(0, "MIXED", db, rounds=1)
+             if not isinstance(statement, str) or
+             statement.startswith("SET SESSION")]
+    for statement in mixed:
+        if isinstance(statement, variety.Load):
+            statement.first = 60001
+            statement.name = "60001"
+    return statements + mixed + ["SET SESSION binlog_format = 'ROW';"]
+
+
+def gipk() -> list:
+    db = PREFIX + "gipk"
+    return [
+        f"CREATE DATABASE {db};",
+        "SET SESSION sql_generate_invisible_primary_key = ON;",
+        f"CREATE TABLE {db}.g (a INT, b VARCHAR(50), c LONGBLOB) "
+        f"ENGINE=InnoDB;",
+        f"CREATE TABLE {db}.dup (a INT, b VARCHAR(20)) ENGINE=InnoDB;",
+        f"INSERT INTO {db}.g (a, b, c) VALUES (1, 'one', REPEAT('c', 1000)),"
+        f" (2, 'two', NULL), (2, 'two', NULL), (3, 'three', 'x');",
+        # identical rows: only the invisible key tells them apart
+        f"INSERT INTO {db}.dup VALUES (1, 'same'), (1, 'same'), (1, 'same');",
+        f"UPDATE {db}.dup SET b = 'changed' WHERE a = 1 LIMIT 1;",
+        f"DELETE FROM {db}.dup WHERE b = 'same' LIMIT 1;",
+        "SET SESSION binlog_row_image = MINIMAL;",
+        f"UPDATE {db}.g SET b = 'minimal' WHERE a = 2;",
+        f"DELETE FROM {db}.g WHERE a = 3;",
+        "SET SESSION binlog_row_image = FULL;",
+        f"CREATE TABLE {db}.copy SELECT a, b FROM {db}.g;",
+        f"ALTER TABLE {db}.g ADD COLUMN d INT DEFAULT 4;",
+        f"INSERT INTO {db}.g (a, b) VALUES (10, 'after alter');",
+        f"CREATE TABLE {db}.shown (a INT) ENGINE=InnoDB;",
+        f"INSERT INTO {db}.shown VALUES (1), (2);",
+        f"ALTER TABLE {db}.shown ALTER COLUMN my_row_id SET VISIBLE;",
+        f"INSERT INTO {db}.shown (a) VALUES (3);",
+        "SET SESSION binlog_format = 'STATEMENT';",
+        f"INSERT INTO {db}.g (a, b) VALUES (20, 'statement'), "
+        f"(21, 'statement');",
+        "SET SESSION binlog_format = 'ROW';",
+    ]
+
+
+def stmt_vars() -> list:
+    db = PREFIX + "stmt_vars"
+    variables = ("SET @u = 'user \u017e\U0001F600', @l = _latin1'caf\u00e9'"
+                 ", @n = 12345678901234567890.0123456789, @nothing = NULL, "
+                 "@i = -42; ")
+    return [
+        f"CREATE DATABASE {db};",
+        f"CREATE TABLE {db}.v (id INT AUTO_INCREMENT PRIMARY KEY, "
+        f"u VARCHAR(40), l VARCHAR(20) CHARACTER SET latin1, "
+        f"n DECIMAL(30,10), z VARCHAR(10), i INT, r DOUBLE) ENGINE=InnoDB;",
+        f"CREATE TABLE {db}.ref (id INT AUTO_INCREMENT PRIMARY KEY, "
+        f"ref INT, note VARCHAR(40)) ENGINE=InnoDB;",
+        f"CREATE TRIGGER {db}.v_after AFTER INSERT ON {db}.v FOR EACH ROW "
+        f"INSERT INTO {db}.ref (ref, note) VALUES (NEW.id, @u);",
+        f"CREATE PROCEDURE {db}.add_v(x INT) INSERT INTO {db}.v (u, i, r) "
+        f"VALUES (@u, x, RAND(x));",
+        "SET SESSION binlog_format = 'STATEMENT';",
+        variables + f"INSERT INTO {db}.v (u, l, n, z, i, r) VALUES "
+        f"(@u, @l, @n, @nothing, @i, RAND(7));",
+        variables + f"BEGIN; INSERT INTO {db}.v (u, r) VALUES (@u, RAND()); "
+        f"INSERT INTO {db}.ref (ref, note) VALUES (LAST_INSERT_ID(), @l); "
+        f"UPDATE {db}.v SET z = COALESCE(@nothing, 'null') "
+        f"WHERE id = LAST_INSERT_ID(); COMMIT;",
+        variables + f"SET INSERT_ID = 1000; INSERT INTO {db}.v (u) "
+        f"VALUES (CONCAT(@u, '!'));",
+        variables + f"CALL {db}.add_v(5);",
+        variables + f"INSERT INTO {db}.v (u, n, r) SELECT u, @n + id, "
+        f"RAND(id) FROM {db}.v WHERE id < 3 ORDER BY id;",
+        "SET SESSION binlog_format = 'ROW';",
+    ]
+
+
 # rows numbered first..last generated by the server, 'columns' an SQL
 # expression list over n (see large())
 def generated(first: int, last: int, columns: str) -> str:
@@ -531,7 +680,9 @@ KINDS = {"types": types, "row_images": row_images,
          "partial_json": partial_json, "compression": compression,
          "statement": statement, "ddl": ddl, "xa": xa, "large": large,
          "savepoints": savepoints, "charsets": charsets, "tagged": tagged,
-         "empty": empty, "vector": vector, "vector_index": vector_index}
+         "empty": empty, "vector": vector, "vector_index": vector_index,
+         "rows_query": rows_query, "row_metadata": row_metadata,
+         "load_data": load_data, "gipk": gipk, "stmt_vars": stmt_vars}
 # the databases each kind compares ('empty' only adds GTIDs)
 KIND_DATABASES = {name: [PREFIX + name] for name in KINDS}
 KIND_DATABASES["empty"] = []
@@ -558,17 +709,39 @@ def describe(server, database: str) -> dict:
                 f"TABLE_SCHEMA = '{database}' AND TABLE_NAME = '{name}'")
             state[f"view {name}"] = definition.strip()
             continue
-        create = server.sql(f"SHOW CREATE TABLE {database}.{name}")
-        create = re.sub(r" AUTO_INCREMENT=\d+", "", create.split("\t", 1)[1])
+        create = show_create(server, f"{database}.{name}", True)
         count = server.sql(f"SELECT COUNT(*) FROM {database}.{name}").strip()
         checksum = server.sql(
             f"CHECKSUM TABLE {database}.{name}").split("\t")[-1].strip()
-        state[f"table {name}"] = {"create": create.strip(), "rows": count,
+        state[f"table {name}"] = {"create": create, "rows": count,
                                   "checksum": checksum}
+        if "my_row_id" in create:
+            # a generated invisible primary key, as a replica with it
+            # hidden shows the table
+            state[f"table {name} (gipk hidden)"] = {
+                "create": show_create(server, f"{database}.{name}", False),
+                "columns": server.sql(
+                    "SET SESSION show_gipk_in_create_table_and_information_"
+                    "schema = OFF; SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY "
+                    "ORDINAL_POSITION) FROM information_schema.COLUMNS WHERE "
+                    f"TABLE_SCHEMA = '{database}' AND TABLE_NAME = "
+                    f"'{name}'").strip()}
         if "VECTOR KEY" in create:
             state[f"vector index {name}"] = vector_index_state(
                 server, f"{database}.{name}", create)
     return state | other_objects(server, database)
+
+
+def show_create(server, table: str, gipk_shown: bool) -> str:
+    """SHOW CREATE TABLE without the AUTO_INCREMENT counter; a generated
+    invisible primary key shown or not (8.0.30+, whatever the server's
+    global setting)."""
+    setting = ("SET SESSION show_gipk_in_create_table_and_information_schema"
+               f" = {'ON' if gipk_shown else 'OFF'}; "
+               if server.version() >= (8, 0, 30) else "")
+    create = server.sql(f"{setting}SHOW CREATE TABLE {table}")
+    return re.sub(r" AUTO_INCREMENT=\d+", "",
+                  create.split("\t", 1)[1]).strip()
 
 
 def vector_index_state(server, table: str, create: str) -> dict:
@@ -763,6 +936,11 @@ def run(args) -> list:
             source.sql(f"DROP DATABASE {database}")
         source.reset()
         replica.sql("STOP REPLICA; RESET REPLICA ALL;")
+        if replica.version() >= (8, 0, 30):
+            # neither may change what the replica applies (the gipk kind)
+            replica.sql("SET GLOBAL show_gipk_in_create_table_and_information"
+                        "_schema = OFF; SET GLOBAL "
+                        "sql_generate_invisible_primary_key = ON;")
         for database in databases(replica):
             replica.sql(f"DROP DATABASE {database}")
         source.sql(f"CREATE DATABASE {PREFIX}marker; CREATE TABLE "
@@ -781,8 +959,7 @@ def run(args) -> list:
                 kinds[name] = "skipped: tagged GTIDs need MySQL 8.3"
                 continue
             try:
-                for statement in KINDS[name]():
-                    source.sql(statement)
+                variety.run_sql(source, KINDS[name]())
                 kinds[name] = "written"
             except RuntimeError as error:
                 message = str(error).splitlines()[0][:200]
@@ -869,6 +1046,7 @@ def main():
     args.workdir.mkdir(parents=True, exist_ok=True)
     global KEYRING
     KEYRING = args.workdir / "keyring.json"
+    variety.WORKDIR = args.workdir
     keyring = json.loads(KEYRING_SOURCE.read_text())
     keyring["keys"] = [key for key in keyring["keys"] if key["id"] == "alpha"]
     KEYRING.write_text(json.dumps(keyring, indent=2))

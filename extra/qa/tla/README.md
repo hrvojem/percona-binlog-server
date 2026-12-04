@@ -106,3 +106,34 @@ The current code exits in three situations that are not hopeless, where a later 
 3. The storage is empty, and the source purges between `SELECT @@GLOBAL.gtid_purged` and `COM_BINLOG_DUMP_GTID`. A reconnect re-reads `gtid_purged`.
 
 In the `source_change_test` `gtid_mode` walk on MySQL 8.4.8, every `pull` exit was class 1, at OFF, OFF_PERMISSIVE and ON_PERMISSIVE.
+
+# TLA+ model of `pull` in position mode
+
+`PbsPullPosition.tla` models `pull` in position mode, from `collector_context.cpp`, `storage.cpp` and `storage_core.cpp`.
+
+On the PBS side:
+
+- **Resume:** an empty storage dumps without a name, from the source's first binlog. Otherwise PBS dumps from the last stored binlog's name and flushed size.
+- **Artificial ROTATE with a binlog open:** the same name must come with PBS's own position. If it doesn't, `pull` exits with "unexpected binlog position in artificial rotate event". Another name closes the open binlog.
+- **Artificial ROTATE with nothing open** (after a restart): `open_binlog()` appends to the last stored binlog, refuses an older one, and creates a new one.
+- **A ROTATE or STOP in the stream** is stored and closes the binlog.
+- **A lost connection or EOF:** PBS discards the incomplete transaction, flushes, keeps the binlog open and reconnects. Any other error exits.
+- PBS can be killed, and connections can drop.
+
+On the source side (MySQL):
+
+- consecutive binlog names; ER 1236 for a name not in the index or a position past the end; an artificial ROTATE first and at every binlog switch;
+- FLUSH LOGS, PURGE, a clean shutdown (STOP), a crash (no closing event) and start-up (a new binlog);
+- optionally, `LossyCrash` (`sync_binlog` ≠ 1: a crash can lose trailing transactions a dump already sent) and `MaxResets` (`RESET BINARY LOGS AND GTIDS`).
+
+Bounds: 3 transactions, 4 binlogs, 1 restart, 1 crash, 1 kill and 1 drop.
+
+| Model | Source | Checks | Result (2026-12-04) |
+|---|---|---|---|
+| `pullpos` | `sync_binlog=1`, no resets | `StoredIsSourcePrefix`, `StoredBinlogsComplete`, `NoDuplicates`; `ExitOnlyWhenHopeless` (judged when `pull` exits); liveness `CatchesUp` | pass (1,542,404 states, about 5 min with 4 workers) |
+| `pullpos_lossy` | `sync_binlog` ≠ 1 | the same | `StoredIsSourcePrefix` violated: PBS keeps a transaction the source lost in a crash. This is the MySQL hazard every replica shares, not a PBS bug |
+| `pullpos_reset` | one `RESET BINARY LOGS` | the same | `StoredIsSourcePrefix` violated: ticket 25 (PBS-141). PBS resumes at its stored size in the new `binlog.000001` and appends the new server's events after its own closing ROTATE |
+
+Unlike GTID mode, position mode has no exit that a reconnect would get past. Its only dump error, a purged or reset binlog, is permanent.
+
+The model is sensitive to the flush before a reconnect. Without it, the next artificial ROTATE carries a position PBS no longer agrees with, and TLC finds the "unexpected binlog position" exit in 7 steps.

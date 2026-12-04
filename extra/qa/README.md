@@ -129,6 +129,7 @@ JSON and exits non-zero on a failure.
 | `pull_variety_test.py` | a MySQL replica of `pull` must end with the source's data for a broad workload — every column type, row images, partial JSON, compression, statement format, DDL with routines and triggers, XA, an 8 MB row, savepoints, charsets, tagged GTIDs, empty transactions, VECTOR columns and Percona Server 9.7 vector indexes — live and replayed from the storage | — (no bug) |
 | `query_race_test.py` | runs `binlog_server list` `--runs` times (default 500) next to a `pull` writing a filesystem storage with `checkpoint_size` `"1K"` while the source gets small inserts and a `FLUSH BINARY LOGS` every 20 of them; reports the failed `list` runs and each distinct error message | ticket 29 (PBS-101) |
 | `large_binlog_test.py` | binlogs and transactions past 4 GiB, where positions no longer fit the protocol's 32-bit fields. Case `binlog_over_4gib`: about 1 GB of 1 MiB transactions and one of about 3.5 GB leave a 4.5 GB binlog; `fetch` must store it byte for byte, a second `fetch` reopen the storage, `list` report its size, and `mysqlbinlog --raw` through `pull` copy it exactly (passes). Case `transaction_over_4gib`: one transaction of about 4.7 GB. Needs about 20 GB of disk; `--keep` keeps the data, `--cases` picks the cases. With `--storage s3 --s3-bucket-dir <dir>` the storage is in the S3 bucket, behind a counting `s3_fault_proxy.py` the harness starts (`--s3-proxy-port`), and a further check `s3_put_size` requires that no request uploads more than 5 GiB, the AWS limit for a single PUT, which local S3 servers do not enforce (only `binlog_over_4gib` by default; about 30 GB of disk). First run (2026-10-28, debug build): passes; the 4.5 GB binlog goes up as a multipart upload of 8 MiB parts (largest request 8 MiB), and `pull` streams it back from S3 byte for byte. Versity S3 Gateway 1.8.0 takes about a minute to join the parts, and the AWS SDK's CRT client repeats the CompleteMultipartUpload after about 5 s, which the gateway confirms at once, before the object exists; the harness therefore waits up to 5 min for the objects (`s3_object_late_seconds`, 54 s) before comparing. AWS S3 confirms a completion only once the object exists | ticket 41 (PBS-114) |
+| `config_contract_test.py` | the configuration file against README.md as the oracle: per documented option (49) omitted/null, every wrong JSON type, empty string, misspelled key, key in the wrong section, integer boundaries, every enum value, every size/time suffix (the byte/second count `fetch` logs checked against the README's multiplier), malformed units, UUID shapes; the README's cross-option rules (host/port vs dns_srv_name, gtid and rewrite, secure transport and ssl, encryption and keyring/kek_id/CTR, backend and URI, local_settings_path, logger file/level); the README and repo sample configs and keyring; and checks that the README still says what the harness expects (options, optional markers, values, multipliers, valid JSON examples). Runs `list` and a `fetch` to a closed port; no MySQL | Tomislav PBT-029, PBT-030, PBT-036; ticket 52 (PBS-160) |
 
 Examples:
 
@@ -468,7 +469,13 @@ the storage, `purge_binlogs` (status "warning" when a binlog cannot be
 deleted, "error" when the index cannot be rewritten), and a log file that
 cannot be created. One more defect is separate: `list` and
 `search_by_timestamp` leave out a binlog whose metadata cannot be parsed and
-still answer "success" (`query/*`, ticket 80, PBS-146). 23 of 44 cases fail on file
+still answer "success" (`query/*`, ticket 80, PBS-146). Added on 2026-12-03:
+`query/search_by_timestamp/binlog_without_events` (position mode): after
+`FLUSH BINARY LOGS` and a `fetch` that ends before the new binlog's first
+transaction the storage keeps that binlog without events (time range the
+1970 epoch); `search_by_timestamp` answers with it for any time and, once a
+purge has left it alone, a time before everything gets "success" instead of
+"Timestamp is too old" (Tomislav PBT-031, PBS-182). 23 of 44 cases fail on file
 storage and 15 of 33 with `--s3-fault-proxy` (cases `.../on_s3`; the
 `s3_buffer/write` case needs `--fsfault-lib` as well). `--cases` selects
 cases by substring.
@@ -544,6 +551,23 @@ upstream `dd29e75` (PBS-140) and `6ce888c` (PBS-155) all 43 cases pass
 (2026-11-30, position mode): the long runs get an answer and the 1 ns and
 1,000 ns heartbeat periods no longer flood the dump.
 
+Four cases (2026-12-03) check the answers themselves, which the cases above
+only record (Tomislav's property tests found what they let through):
+`binlog_dump_error_past_end` and `binlog_dump_error_inside_event` require
+ER 1236 for a dump from a position below 4, beyond the end of a binlog
+(also a blocking dump of the last one), of a binlog that is not stored and
+from inside an event, as MySQL answers (events before the error are
+allowed); `heartbeat_version_follows_dump_flag` requires HEARTBEAT_LOG_EVENT
+(27) for an idle blocking dump without `USE_HEARTBEAT_EVENT_V2` and type 41
+with it (the heartbeat cases above count both types alike and send no
+flag); `regex_after_line_feed` sends a handshake statement on the second
+line of another statement (`SELECT 1\nSET NAMES utf8mb4`), which must not
+get OK. All four are expected to fail (from the code at upstream `ffdaf38`; not yet run): a position below
+4, beyond the end or inside an event ends with a closed connection, EOF or
+a dump that waits (only an unknown binlog gets ER 1236 since PBS-120;
+Tomislav PBT-037), heartbeats are always type 41 (PBT-048), and since
+`dd29e75` (PBS-140) Boost.Regex lets `^` match after a line feed (PBT-095).
+
 With `--tls` (2026-11-16) `pull` gets the MTR certificate and every login
 and command goes inside TLS; five cases are added: MySQL frames split
 across TLS records down to one byte, plain data after the TLS handshake, a
@@ -558,6 +582,30 @@ PYTHONPATH=~/ws/qa/pylib python3 extra/qa/listener_command_fuzz_test.py \
   --mysql-basedir <dist> --binsrv <binary> --workdir ~/ws/qa/listener-commands
 ```
 
+### The configuration against the README — `config_contract_test.py`
+
+Earlier configuration tests took PBS's own behaviour as the oracle. This
+harness takes every expectation from a README statement: each JSON line names
+the README line it rests on (`readme: README.md:<line>`), and the `readme/...`
+cases fail when the README and the harness table drift apart (an option
+documented under another name, a changed value list or multiplier, an example
+that is not valid JSON). Each configuration is loaded by `list` and by a
+`fetch` to a closed port, so no MySQL is needed (about 2 min, 785 cases).
+Where the README says nothing (zero timeouts, whitespace-only names, a
+duplicate key, undocumented `telemetry` intervals) the outcome is recorded,
+not judged. On 2026-12-03 the 53 failures were Tomislav PBT-030 (41: unknown
+or misplaced keys ignored), PBT-029 (3), PBT-036 (1), ticket 52 (PBS-160, 3:
+the README keyring sample) and 5 README errors (`connection.tls.ca` at line
+602 for `connection.tls.ciphersuites`, the 'G' example at 656, trailing
+commas in three output examples, `"version"` missing from the output
+examples). No new code bug.
+
+```sh
+python3 extra/qa/config_contract_test.py --binsrv <binary> \
+  --workdir ~/ws/qa/config-contract [--readme <README.md>] [--mode gtid] \
+  [--cases 'storage.*' ...]
+```
+
 ### TLS settings on both sides — `tls_config_test.py`
 
 On the listener it enumerates the protocol versions and cipher suites with
@@ -565,10 +613,12 @@ hand-built ClientHello messages and real handshakes, and checks
 renegotiation, compression, resumption and that a TLS client is never served
 in plain. With Ubuntu 24.04's OpenSSL policy the listener takes TLS 1.2 and
 1.3 only and no NULL, anonymous, export, RC4 or 3DES suite; it does take
-four CBC-SHA1 and six static-RSA suites. The listener sets no minimum
-version or cipher list itself, so under a legacy OpenSSL policy
-(`OPENSSL_CONF` with `MinProtocol = TLSv1`) the same binary accepts TLS 1.0
-and 1.1; that case only records what it finds (ticket 77, PBS-153). Towards a TLS
+four CBC-SHA1 and six static-RSA suites. Under a legacy OpenSSL policy
+(`OPENSSL_CONF` with `MinProtocol = TLSv1`) the listener accepted TLS 1.0
+and 1.1 too, as it set no minimum version itself (ticket 77, PBS-153); since
+upstream `25cadfc` it disables everything below TLS 1.2, and the case fails
+if TLS 1.0 or 1.1 is accepted again. It sets no cipher list, so the suites
+under that policy are still the host's and only recorded. Towards a TLS
 source it runs `fetch` with `connection.ssl` and `connection.tls` settings:
 a client certificate for a `REQUIRE X509` user (missing, of another CA,
 expired, with the wrong key), `ca` / `capath`, `crl` / `crlpath` with the
@@ -1047,6 +1097,16 @@ are dropped. What fails:
 - after a kill the bytes past the recorded size are written again with the
   same key and IV, and because the generated events carry a new timestamp
   the two plaintexts differ (ticket 32, PBS-104, here without any attacker).
+
+Two cases added on 2026-12-03 for findings of Tomislav's property tests:
+`rotation_across_fetch_runs` (`file_size` 1K, eight `fetch` runs of one
+transaction each: after a reconnect the first transaction is appended to
+the current binlog whatever its size, so the binlog grows without bound,
+Tomislav PBT-076; no other case spans `file_size` across runs) and
+`config_verify_checksum_off` (`replication.verify_checksum` false, which
+every harness sets true through `fetch_crash_test.py`: the first transaction
+of every connection is refused with "extra bytes in the gtid_log event
+body", PBS-181). Both are expected to fail (from the code at upstream `ffdaf38`; not yet run).
 
 `--random-kills` sets the number of kills of the last case (default 10).
 
@@ -1551,7 +1611,11 @@ is the storage directory) and `damaged_id` (regenerated, as the README
 says; whether that is logged is reported). instance_id cases on `list`:
 `readonly_without_id` (fails, naming the instance id: the directory must be
 writable), `readonly_with_id`, `padded_id`, `uppercase_id`,
-`id_is_directory`, `leftover_tmp` and `no_instance_section` (a config of an
+`id_is_directory`, `leftover_tmp`, `concurrent_first_starts` (6 `list`
+processes of one instance start within a millisecond of each other with no
+instance_id yet, 20 rounds: each must exit 0 and leave one valid id; they
+all write `instance_id.tmp`, so one renames another's file away and exits 1,
+Tomislav PBT-053; timing-dependent) and `no_instance_section` (a config of an
 earlier release is refused naming `instance`). With `--fsfault-lib` (the
 disk fault sweep's LD_PRELOAD library) six more `pull` cases make calls
 inside the telemetry directory fail: every write (`fault_write_enospc`),
@@ -2119,6 +2183,17 @@ changes bytes of an encrypted binlog's ciphertext as someone with write
 access to the storage but no key could, optionally patching the event's
 CRC32 footer to match (AES-CTR is malleable, CRC32 is affine). It fails
 (ticket 53, PBS-126): the changed event is read back without an error.
+Three listener properties added on 2026-12-03 check answers the others
+accept or encode wrongly (Tomislav's property tests found the bugs):
+`ReplicationSourceRefusesUnservableDumpPositionsWithAnError` (a position
+below 4, inside an event or beyond the end gets ER 1236; PBT-037),
+`ReplicationSourceRefusesHandshakeStatementsAfterALineFeed` (PBT-095) and
+`ReplicationSourceHeartbeatVersionFollowsTheDumpFlag` (type 27 without
+`USE_HEARTBEAT_EVENT_V2`, type 41 with it; PBT-048; the timing property
+`ReplicationSourceHeartbeatsFollowTheRequestedPeriod` now sets the flag, as
+real replicas do), and in `heartbeat_query_pattern_test`
+`HandshakePatternsDoNotMatchAfterALineFeed`. All four fail until those bugs
+are fixed (listed in `nightly/known_failures.txt`).
 Build them with
 `-DWITH_PROPERTY_TESTS=ON` and run them with `ctest`. Their design, settings profiles (`hegel.toml`), how to
 replay a failure, and a per-test rundown are documented in

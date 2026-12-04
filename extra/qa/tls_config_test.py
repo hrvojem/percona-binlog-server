@@ -57,10 +57,11 @@ ssl module, and 'openssl s_client -starttls mysql'. Cases:
 - 'listener_legacy_openssl_policy': 'pull' started with OPENSSL_CONF naming
   a configuration with 'MinProtocol = TLSv1' and security level 0, as a
   host with a legacy crypto policy has; the versions and suites it accepts
-  then. Recorded ('floor_set_by': 'the code' if TLS 1.0 and 1.1 are still
-  refused, else 'the OpenSSL configuration of the host'): network_service
-  creates its context with 'tls_server' and sets no minimum version and no
-  cipher list of its own.
+  then. SSLv3, TLS 1.0 and 1.1 must be refused ('floor_set_by': 'the code'):
+  since PBS-153 (ticket 77, upstream 25cadfc) network_service disables them
+  on its context whatever the host's policy allows. The cipher suites are
+  still the host's OpenSSL defaults (no cipher list of its own), so they are
+  recorded only.
 
 Source side. A MySQL source with a certificate of a test CA (the helpers of
 upstream_tls_test.py); 'fetch' runs with one 'connection' configuration per
@@ -789,13 +790,18 @@ class ListenerCases:
             "versions": versions, "selected": suites, "weak": weak,
             "floor_set_by": "the OpenSSL configuration of the host" if old
             else "the code",
-            "recorded_only": True}
+            "note": "the cipher suites are still the host's OpenSSL "
+                    "defaults (PBS-153 sets the minimum version only); "
+                    "'selected' and 'weak' are recorded, not judged"}
+        problems = []
         if old:
-            result["note"] = (
+            # since PBS-153 (upstream 25cadfc) the listener disables SSLv2,
+            # SSLv3, TLS 1.0 and 1.1 on its context, as MySQL Server does
+            problems.append(
                 f"with this OpenSSL configuration the listener accepts "
-                f"{', '.join(old)}: the minimum version and the cipher "
-                "list are the host's OpenSSL defaults, the code sets none")
-        return self.finish(result, [])
+                f"{', '.join(old)}: the minimum version is the host's "
+                "OpenSSL default again (ticket 77, PBS-153)")
+        return self.finish(result, problems)
 
 
 # ---------------------------------------------------------------------------

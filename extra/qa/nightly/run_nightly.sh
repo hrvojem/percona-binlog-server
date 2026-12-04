@@ -664,6 +664,11 @@ if want qa; then
       --binsrv "$debug_binsrv" --workdir "$out/qa/telemetry" \
       --fsfault-lib "$WS/qa/fsfault/libfsfault.so" \
       --port $((QA_PORT + 270)) --timeout 1800
+    # the configuration file against README.md (options, units, rules,
+    # samples; 'list' and a 'fetch' to a closed port, no MySQL, about 2 min)
+    qa_run config_contract_test config_contract_test \
+      --binsrv "$debug_binsrv" --workdir "$out/qa/config-contract" \
+      --port $((QA_PORT + 1420)) --timeout 600
     # a storage of the previous release taken over by this build; the
     # release is built once by hand (see extra/qa/README.md)
     if [ -x "$OLD_BINSRV" ]; then

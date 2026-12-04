@@ -159,6 +159,18 @@ rotation_* - what decides when a new file starts, and the name limit.
                              after '<base>.999999' the name cannot be
                              incremented: nothing may be overwritten or
                              wrapped
+  rotation_across_fetch_runs file_size 1K and 8 'fetch' runs of one ~700
+                             byte transaction each (a 'fetch' from cron on
+                             a quiet source): no transaction but the first
+                             of a binlog may start at or beyond file_size
+                             (Tomislav PBT-076: after a reconnect the first
+                             transaction is appended whatever the size)
+
+config_* - settings no other case uses.
+  config_verify_checksum_off 'replication.verify_checksum' false (every
+                             other harness sets it true): two 'fetch' runs
+                             must store the source's transactions
+                             (Tomislav PBT-022, PBS-181)
 
 A JSON line per case ('case', 'ok', and 'why' with the evidence on failure),
 then a summary; result.json in the work directory; exit 1 if any case
@@ -1807,6 +1819,97 @@ def run_rotation_sequence_limit(name: str) -> dict:
     return finish(result, problems)
 
 
+def run_rotation_across_fetch_runs(name: str) -> dict:
+    """rewrite.file_size is checked only at a transaction boundary inside
+    one connection: after a (re)connect the first transaction is appended
+    to the current binlog whatever its size (Tomislav PBT-076). Each 'fetch'
+    run here gets one transaction of about 700 bytes, as a 'fetch' from
+    cron on a quiet source would."""
+    binsrv = harness.BINSRV
+    harness.SERVER.reset()
+    binsrv.reset()
+    file_size = 1024
+    config = make_config("1K", False)
+    result = {"case": name, "file_size": file_size}
+    problems = []
+    runs = 8
+    for run in range(runs):
+        insert_many(f"RUN{run}MARKER", 1, 6)
+        label = f"fetch{run}"
+        result[label] = brief(command("fetch", config, f"{name}-{label}"))
+        problems += violations(result, label)
+        if result[label]["exit"] != 0:
+            problems.append(f"{label} exited with {result[label]['exit']}: "
+                            f"{result[label]['message']}")
+    verdict = judge(config, False, name)
+    result.update(verdict["facts"])
+    problems += verdict["problems"]
+    if verdict["missing"]:
+        problems.append(f"the storage lacks {short(verdict['missing'])}")
+    # a transaction may start at or beyond file_size only as the first one
+    # of its binlog (when the preamble alone reaches file_size)
+    late = []
+    for object_name, data in sorted(verdict["plain"].items()):
+        try:
+            events = harness.parse_events(data)
+        except harness.Failure:
+            continue
+        starts = [offset for offset, code, _ in events
+                  if code in harness.TRANSACTION_START_EVENTS]
+        late += [f"{object_name}:{offset}" for offset in starts[1:]
+                 if offset >= file_size]
+    result["binlog_sizes"] = {object_name: len(content) for
+                              object_name, content in
+                              verdict["plain"].items()}
+    if late:
+        problems.append(
+            f"{len(late)} transaction(s) start at or beyond file_size "
+            f"({file_size}) in a binlog that already holds a transaction "
+            f"({', '.join(late[:4])}): after {runs} fetch runs of one "
+            f"transaction each the storage has "
+            f"{len(result['binlog_sizes'])} binlog(s)")
+    return finish(result, problems)
+
+
+def run_config_verify_checksum_off(name: str) -> dict:
+    """'replication.verify_checksum' false is a valid setting next to a
+    'rewrite' section (and the source sends CRC32 events, as rewrite mode
+    requires); every harness sets it true. With it false 'fetch' must store
+    the source's transactions as with it true (Tomislav PBT-022, PBS-181:
+    the first transaction of every connection is refused with "extra bytes
+    in the gtid_log event body")."""
+    binsrv = harness.BINSRV
+    harness.SERVER.reset()
+    binsrv.reset()
+    config = make_config("4K", False)
+    settings = json.loads(config.read_text())
+    settings["replication"]["verify_checksum"] = False
+    config.write_text(json.dumps(settings, indent=2))
+    insert_many("NOVERIFYMARKER", 6, 4)
+    result = {"case": name, "verify_checksum": False}
+    result["fetch"] = brief(command("fetch", config, name + "-fetch"))
+    problems = violations(result, "fetch")
+    if result["fetch"]["exit"] != 0:
+        problems.append(f"fetch with verify_checksum false exited with "
+                        f"{result['fetch']['exit']}: "
+                        f"{result['fetch']['message']}")
+    # a second connection: the first transaction after a reconnect
+    insert_many("NOVERIFYMARKER2", 2, 4)
+    result["fetch_again"] = brief(command("fetch", config,
+                                          name + "-fetch-again"))
+    problems += violations(result, "fetch_again")
+    if result["fetch_again"]["exit"] != 0:
+        problems.append(f"the next fetch exited with "
+                        f"{result['fetch_again']['exit']}: "
+                        f"{result['fetch_again']['message']}")
+    verdict = judge(config, False, name)
+    result.update(verdict["facts"])
+    problems += verdict["problems"]
+    if verdict["missing"]:
+        problems.append(f"the storage lacks {short(verdict['missing'])}")
+    return finish(result, problems)
+
+
 # ---------------------------------------------------------------------------
 
 CASES = {"source_control": run_source_case}
@@ -1822,6 +1925,8 @@ CASES.update({
     "rotation_gtid_intervals": run_rotation_gtid_intervals,
     "rotation_large_transaction": run_rotation_large_transaction,
     "rotation_sequence_limit": run_rotation_sequence_limit,
+    "rotation_across_fetch_runs": run_rotation_across_fetch_runs,
+    "config_verify_checksum_off": run_config_verify_checksum_off,
 })
 
 

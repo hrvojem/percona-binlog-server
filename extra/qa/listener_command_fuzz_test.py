@@ -35,6 +35,10 @@ an acceptable answer to any of the inputs. Three groups of cases:
   spaces and digits in statements that do not start with SET.
 - 'regex_short_runs': runs of 1,000 spaces, tabs, new lines and digits at
   every place a pattern has '\\s+', '\\s*' or '[0-9]+'.
+- 'regex_after_line_feed': a handshake statement on the second line of a
+  statement whose first line is something else ('SELECT 1\\nSET NAMES
+  utf8mb4'): must not be answered with OK (Tomislav PBT-095: Boost.Regex
+  lets '^' match after a line feed).
 - 'query_max_frame': a COM_QUERY of 0xFFFFFF bytes (the largest frame) of
   text no pattern matches, followed by an empty continuation frame. Until
   it is answered other clients log in; the longest wait of one of them must
@@ -47,6 +51,10 @@ an acceptable answer to any of the inputs. Three groups of cases:
   Once the stored events are sent the dump idles: the heartbeats received,
   the CPU time 'pull' used and the growth of its log are reported, and
   'pull' must not use more than --max-idle-cpu of one CPU (default 0.5).
+- 'heartbeat_version_follows_dump_flag': a heartbeat period of 200 ms and an
+  idle blocking dump without and with USE_HEARTBEAT_EVENT_V2: the heartbeats
+  must be HEARTBEAT_LOG_EVENT (27) and HEARTBEAT_LOG_EVENT_V2 (41)
+  respectively, as MySQL sends them (Tomislav PBT-048).
 - 'register_replica_truncated', 'register_replica_fields':
   COM_REGISTER_SLAVE cut at every length, with 255-byte fields, with length
   bytes that point past the end and with 3,000 trailing bytes.
@@ -57,6 +65,13 @@ an acceptable answer to any of the inputs. Three groups of cases:
   and at 2^32-1, with every flag, and with names that contain NUL, path
   separators, format specifiers or 3,000 bytes. Only the name of a stored
   binlog may be answered with events.
+- 'binlog_dump_error_past_end', 'binlog_dump_error_inside_event': the
+  answer itself, which the cases above only record: a dump from a position
+  below 4 or beyond the end of a binlog (also blocking, on the last one),
+  of a binlog that is not stored, and from positions inside the first two
+  events and the largest one must end with ERR 1236 as MySQL's does (events
+  before the error are allowed), not with a closed connection, EOF or a
+  dump that waits (Tomislav PBT-037).
 - 'binlog_dump_gtid_truncated', 'binlog_dump_gtid_lengths',
   'binlog_dump_gtid_positions', 'binlog_dump_gtid_names',
   'binlog_dump_gtid_sets': COM_BINLOG_DUMP_GTID cut at every length, with
@@ -180,7 +195,10 @@ CLIENT_CONNECT_ATTRS = 0x100000
 CLIENT_SSL = listener.CLIENT_SSL
 
 NON_BLOCKING = 0x01          # BINLOG_DUMP_NON_BLOCK
+USE_HEARTBEAT_EVENT_V2 = 0x02  # include/mysql.h
 HEARTBEAT_EVENTS = (27, 41)  # HEARTBEAT_LOG_EVENT, HEARTBEAT_LOG_EVENT_V2
+# heartbeat_version_follows_dump_flag: 200 ms, several heartbeats a dump
+HEARTBEAT_VERSION_PERIOD_NS = 200_000_000
 MAX_FRAME = 0xFFFFFF
 CHECKSUM_ON = (b"SET @source_binlog_checksum = 'CRC32', "
                b"@master_binlog_checksum = 'CRC32'")
@@ -784,6 +802,44 @@ def case_regex_short_runs(ctx: Context) -> dict:
     return {"answers": answers}
 
 
+def case_regex_after_line_feed(ctx: Context) -> dict:
+    """A handshake statement on the second line of a statement whose first
+    line is something else is not that statement: MySQL refuses the whole
+    text as a syntax error (no multi-statements). The patterns start with
+    '^\\s*SET'; compiled with Boost.Regex in its default Perl syntax (since
+    upstream dd29e75, PBS-140) '^' also matches after every line feed, so
+    the listener answers OK and may take the heartbeat period from the
+    second line (Tomislav PBT-095). regex_short_runs sends line feeds only
+    after 'set', where they are white space inside the statement."""
+    statements = {
+        "select_then_set_names": b"SELECT 1\nSET NAMES utf8mb4",
+        "drop_then_heartbeat":
+            b"DROP TABLE t\nSET @master_heartbeat_period = 1000000000",
+        "select_crlf_then_source_heartbeat":
+            b"SELECT 1\r\nSET @source_heartbeat_period = 1000000000",
+        "word_then_slave_uuid": b"x\nSET @slave_uuid = 'a'",
+        "word_blank_line_then_replica_uuid": b"x\n\nSET @replica_uuid = 'a'"}
+    controls = {"set_names": b"SET NAMES utf8mb4",
+                "heartbeat": b"SET @master_heartbeat_period = 1000000000"}
+    client = ctx.session()
+    answers = {}
+    problems = []
+    try:
+        for label, statement in {**controls, **statements}.items():
+            answers[label] = command(client, com_query(statement))
+            ctx.check(label)
+    finally:
+        client.close()
+    for label in controls:
+        if answers[label] != "OK":
+            problems.append(f"the control {controls[label]!r} was answered "
+                            f"with {answers[label]}")
+    for label, statement in statements.items():
+        if answers[label] == "OK":
+            problems.append(f"{statement!r} was answered with OK")
+    return {"answers": answers, "problems": problems}
+
+
 def max_frame_case(ctx: Context, payload: bytes) -> dict:
     """One frame of 0xFFFFFF bytes and its empty continuation; until it is
     answered other clients log in, and the longest wait of one of them is
@@ -892,6 +948,72 @@ def heartbeat_dump_case(period: int):
     return case
 
 
+def heartbeat_types(ctx: Context, flags: int, seconds: float = 4.0) -> dict:
+    """A blocking dump of everything stored with 'flags' and a heartbeat
+    period of HEARTBEAT_VERSION_PERIOD_NS: the event types of the
+    heartbeats it gets once it idles."""
+    client = ctx.session(timeout=5.0, checksum=True)
+    types: dict = {}
+    events = 0
+    end = "still open"
+    try:
+        set_answer = command(client, com_query(
+            b"SET @master_heartbeat_period = %d, "
+            b"@source_heartbeat_period = %d" %
+            (HEARTBEAT_VERSION_PERIOD_NS, HEARTBEAT_VERSION_PERIOD_NS)))
+        client.send(frame(0, com_binlog_dump(4, flags, 4711, b"")))
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            read = read_frame(client, max(0.05, deadline - time.monotonic()))
+            if read == "timeout":
+                continue
+            if isinstance(read, str):
+                end = read
+                break
+            body = read[1]
+            if body[:1] == b"\x00" and len(body) >= 20:
+                if body[5] in HEARTBEAT_EVENTS:
+                    types[str(body[5])] = types.get(str(body[5]), 0) + 1
+                else:
+                    events += 1
+            else:
+                end = kind(read)
+                break
+    finally:
+        client.close()
+    ctx.check(f"a blocking dump with flags {flags:#x} and heartbeats")
+    return {"set": set_answer, "events": events, "heartbeat_types": types,
+            "end": end}
+
+
+def case_heartbeat_version_follows_dump_flag(ctx: Context) -> dict:
+    """MySQL's Binlog_sender sends HEARTBEAT_LOG_EVENT_V2 (type 41) only to
+    a client whose dump has USE_HEARTBEAT_EVENT_V2 (0x02); any other client
+    gets HEARTBEAT_LOG_EVENT (type 27), the only one a replica older than
+    8.0.26 or a connector knows (Tomislav PBT-048). The heartbeat cases
+    above count both types alike, and real replicas always set the flag."""
+    answers = {"without USE_HEARTBEAT_EVENT_V2":
+               heartbeat_types(ctx, 0),
+               "with USE_HEARTBEAT_EVENT_V2":
+               heartbeat_types(ctx, USE_HEARTBEAT_EVENT_V2)}
+    problems = []
+    for label, expected in (("without USE_HEARTBEAT_EVENT_V2", "27"),
+                            ("with USE_HEARTBEAT_EVENT_V2", "41")):
+        answer = answers[label]
+        if answer["events"] == 0:
+            problems.append(f"the dump {label} sent no events")
+        if not answer["heartbeat_types"]:
+            problems.append(f"the idle dump {label} got no heartbeat")
+        wrong = {code: count for code, count
+                 in answer["heartbeat_types"].items() if code != expected}
+        if wrong:
+            problems.append(f"the idle dump {label} got heartbeats of type "
+                            f"{wrong} (count by type), expected type "
+                            f"{expected} only")
+    return {"period_ns": HEARTBEAT_VERSION_PERIOD_NS, "answers": answers,
+            "problems": problems}
+
+
 def truncations(ctx: Context, what: str, payload: bytes,
                 checksum: bool = False) -> dict:
     """The command cut at every length from its command byte on."""
@@ -978,6 +1100,67 @@ def case_binlog_dump_positions(ctx: Context) -> dict:
                          com_binlog_dump(position, flags, 5, last_name),
                          checksum=True, stream=True)
     return {"answers": answers}
+
+
+def refusal_problems(answers: dict) -> list:
+    """Each of 'answers' (what read_stream counted) must end with ERR 1236,
+    as MySQL's Binlog_sender answers such a dump (ER_SOURCE_FATAL_ERROR_
+    READING_BINLOG); a closed connection, EOF or a dump that stays open are
+    what a replica takes for a transient failure and retries for ever."""
+    return [f"{label}: {answer['events']} event(s), then "
+            f"{answer['end']!r}, not ERR 1236"
+            for label, answer in answers.items()
+            if not str(answer["end"]).startswith("ERR 1236")]
+
+
+def case_binlog_dump_error_past_end(ctx: Context) -> dict:
+    """COM_BINLOG_DUMP from a position below 4 or beyond the end of a
+    stored binlog, and of a binlog the storage does not have (PBS-120: ERR
+    1236 "Could not find first log file name"): ERR 1236 (Tomislav PBT-037;
+    binlog_dump_positions only checks that pull survives them)."""
+    name, size = ctx.binlogs[0]
+    last_name, last_size = ctx.binlogs[-1]
+    inputs = {f"{name.decode()}:{position}": (name, position, NON_BLOCKING)
+              for position in (1, 3, size + 1, size + 4096, 0xFFFFFFFF)}
+    inputs[f"{last_name.decode()}:{last_size + 1} blocking"] = (
+        last_name, last_size + 1, 0)
+    inputs["binlog.999999:4 (not stored)"] = (b"binlog.999999", 4,
+                                              NON_BLOCKING)
+    answers = {label: one_shot(ctx, f"a dump of {label}",
+                               com_binlog_dump(position, flags, 5, binlog),
+                               checksum=True, stream=True)
+               for label, (binlog, position, flags) in inputs.items()}
+    # the control: the same binlog from its start is served
+    control = one_shot(ctx, "a dump from position 4",
+                       com_binlog_dump(4, NON_BLOCKING, 5, name),
+                       checksum=True, stream=True)
+    problems = refusal_problems(answers)
+    if not served_events(control) or control["end"] != "EOF":
+        problems.append(f"the control dump from {name.decode()}:4 got "
+                        f"{control}")
+    return {"answers": answers, "control": control, "problems": problems}
+
+
+def case_binlog_dump_error_inside_event(ctx: Context) -> dict:
+    """COM_BINLOG_DUMP from a position inside a stored event: MySQL sends
+    its artificial ROTATE and FORMAT_DESCRIPTION, finds no event there and
+    ends with ERR 1236 ("binlog truncated in the middle of event", "bogus
+    data in log event", ...). Events before the error are allowed, the
+    error is not optional (Tomislav PBT-037)."""
+    name, _ = ctx.binlogs[0]
+    data = (ctx.binsrv.storage / name.decode()).read_bytes()
+    events = harness.parse_events(data)
+    largest = max(events, key=lambda event: event[2])
+    positions = sorted({offset + delta
+                        for offset, _, size in (events[0], events[1], largest)
+                        for delta in (1, size // 2, size - 1)})
+    answers = {f"{name.decode()}:{position}": one_shot(
+        ctx, f"a dump from {name.decode()}:{position} (inside an event)",
+        com_binlog_dump(position, NON_BLOCKING, 5, name), checksum=True,
+        stream=True) for position in positions}
+    return {"event_starts": [offset for offset, _, _ in events[:3]] +
+            [largest[0]], "answers": answers,
+            "problems": refusal_problems(answers)}
 
 
 def case_binlog_dump_flags(ctx: Context) -> dict:
@@ -2306,17 +2489,23 @@ def all_cases(args) -> list:
         ("heartbeat_period_values", case_heartbeat_period_values),
         ("regex_long_text", case_regex_long_text),
         ("regex_short_runs", case_regex_short_runs),
+        ("regex_after_line_feed", case_regex_after_line_feed),
         ("query_max_frame", case_query_max_frame),
         ("max_frames_repeated", case_max_frames_repeated)]
     cases += [(f"heartbeat_{period}ns_blocking_dump",
                heartbeat_dump_case(period))
               for period in (0, 1, 1000, (1 << 63) - 1)]
     cases += [
+        ("heartbeat_version_follows_dump_flag",
+         case_heartbeat_version_follows_dump_flag),
         ("register_replica_truncated", case_register_replica_truncated),
         ("register_replica_fields", case_register_replica_fields),
         ("binlog_dump_no_checksum", case_binlog_dump_no_checksum),
         ("binlog_dump_truncated", case_binlog_dump_truncated),
         ("binlog_dump_positions", case_binlog_dump_positions),
+        ("binlog_dump_error_past_end", case_binlog_dump_error_past_end),
+        ("binlog_dump_error_inside_event",
+         case_binlog_dump_error_inside_event),
         ("binlog_dump_flags", case_binlog_dump_flags),
         ("binlog_dump_names", case_binlog_dump_names),
         ("binlog_dump_gtid_truncated", case_binlog_dump_gtid_truncated),

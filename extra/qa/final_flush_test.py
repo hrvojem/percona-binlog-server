@@ -69,7 +69,13 @@ metadata, the fault ENOSPC on its write or HTTP 500 on its PUT:
   cannot be written at the flush at exit;
 - 'query/<list|search_by_timestamp>/unreadable_binlog_metadata': the
   metadata of one stored binlog cannot be parsed (no fault library needed):
-  the query must not answer "success" with that binlog left out.
+  the query must not answer "success" with that binlog left out;
+- 'query/search_by_timestamp/binlog_without_events' (position mode): the
+  source rotates and 'fetch' ends before the new binlog's first
+  transaction, which leaves that binlog without events (its time range is
+  the 1970 epoch); 'search_by_timestamp' must not answer with it, and once
+  a purge has left it the only binlog, a time before everything must get
+  "Timestamp is too old" (Tomislav PBT-031, PBS-182).
 
 These pass when the failure is reported (a non-zero exit code; for
 'purge_binlogs' also a status other than "success") or the work was done
@@ -770,6 +776,93 @@ def query_case(lab, name: str, operation: str, *arguments) -> dict:
     return result
 
 
+def run_query(lab, operation: str, *arguments) -> tuple:
+    """(exit code, parsed JSON answer) of a query or 'purge_binlogs'."""
+    code, output, _ = wait_exit(start_binsrv(lab, operation, *arguments), 120)
+    try:
+        response = json.loads(output)
+    except ValueError:
+        response = {"unparsable": output[-300:]}
+    if not isinstance(response, dict):
+        response = {"unparsable": output[-300:]}
+    return code, response
+
+
+def answer_names(response: dict) -> list:
+    result = response.get("result")
+    return [entry.get("name") for entry in result if isinstance(entry, dict)] \
+        if isinstance(result, list) else []
+
+
+def empty_binlog_case(lab, name: str) -> dict:
+    """A binlog without events in the storage (Tomislav PBT-031, PBS-182):
+    the source rotates and 'fetch' ends before the new binlog's first
+    transaction, so the storage keeps that binlog as the binlog magic with
+    the 1970 epoch as its time range (PBT-020). 'search_by_timestamp' must
+    not answer with it (README: only binlogs with at least one event at or
+    before the time), and once it is the only binlog left (a purge of the
+    one before it) a time before everything must get "Timestamp is too
+    old"."""
+    result = {"case": lab.name(name)}
+    binsrv = harness.BINSRV
+    if binsrv.gtid_mode:
+        result.update(ok=True, skipped="position mode only: rewrite mode "
+                      "creates a binlog with its first transaction")
+        return result
+    machine = lab.machine
+    machine.start_from_scratch()
+    machine.run_workload(WORKLOAD)
+    machine.flush_binary_logs()
+    machine.fetch_to_the_end()
+    code, listing = run_query(lab, "list")
+    entries = [entry for entry in listing.get("result", [])
+               if isinstance(entry, dict)] \
+        if isinstance(listing.get("result"), list) else []
+    empty = [entry.get("name") for entry in entries
+             if str(entry.get("min_timestamp", "")).startswith("1970-01-01")]
+    result.update({"list_exit": code,
+                   "stored": [f"{entry.get('name')}:{entry.get('size')} "
+                              f"{entry.get('min_timestamp')}"
+                              for entry in entries],
+                   "without_events": empty})
+    if not empty:
+        # since PBT-020 is fixed the new binlog's preamble is stored
+        result.update(ok=True, not_exercised="no stored binlog without "
+                      "events after a fetch that ended right after the "
+                      "source's rotation")
+        return result
+    problems = []
+    code, late = run_query(lab, "search_by_timestamp", "2037-01-01T00:00:00")
+    named = answer_names(late)
+    result["search_2037"] = {"exit": code, "status": late.get("status"),
+                             "names": named}
+    if any(binlog in named for binlog in empty):
+        problems.append(f"search_by_timestamp 2037-01-01T00:00:00 answers "
+                        f"{named}, with {empty}, which hold no event")
+    earlier = [entry.get("name") for entry in entries
+               if entry.get("name") not in empty]
+    if earlier and empty[-1] == entries[-1].get("name"):
+        code, purge = run_query(lab, "purge_binlogs", earlier[-1])
+        result["purge"] = {"target": earlier[-1], "exit": code,
+                           "status": purge.get("status")}
+        code, old = run_query(lab, "search_by_timestamp",
+                              "2001-09-09T01:46:39")
+        result["search_2001_after_purge"] = {
+            "exit": code, "status": old.get("status"),
+            "message": str(old.get("message", ""))[-120:],
+            "names": answer_names(old)}
+        if code == 0 or old.get("status") == "success":
+            problems.append(
+                f"with only {empty[-1]} (no events) left, "
+                f"search_by_timestamp 2001-09-09T01:46:39 answers "
+                f"\"{old.get('status')}\" with {answer_names(old)} instead "
+                "of the error \"Timestamp is too old\"")
+    result["ok"] = not problems
+    if problems:
+        result["why"] = "; ".join(problems)
+    return result
+
+
 def further_cases(lab, with_fsfault: bool) -> list:
     """(name, function) of the cases for the storage of 'lab'."""
     size = (CHECKPOINT_SIZE, None)
@@ -838,6 +931,7 @@ def further_cases(lab, with_fsfault: bool) -> list:
     add("query/list/unreadable_binlog_metadata", query_case, "list")
     add("query/search_by_timestamp/unreadable_binlog_metadata", query_case,
         "search_by_timestamp", "2037-01-01T00:00:00")
+    add("query/search_by_timestamp/binlog_without_events", empty_binlog_case)
 
     if lab.on_s3:
         add("purge/data_and_metadata_delete", purge_case,

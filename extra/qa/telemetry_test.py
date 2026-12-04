@@ -107,6 +107,11 @@ instance_id cases ('list' on an empty storage, no MySQL needed):
                        with a message naming the instance id;
   leftover_tmp         an 'instance_id.tmp' left by a crash does not stop
                        a new id from being created;
+  concurrent_first_starts
+                       6 'list' processes of one instance start at once
+                       with no instance_id yet, 20 times: every one must
+                       exit 0 and leave one valid id (Tomislav PBT-053:
+                       they share 'instance_id.tmp');
   no_instance_section  a configuration of an earlier release (no
                        'instance' section) fails with a message naming
                        'instance'.
@@ -725,6 +730,51 @@ class Cases:
                 "ok": run["exit_code"] == 0 and run["id"] is not None and
                 bool(UUID.match(run["id"]))}
 
+    def concurrent_first_starts(self) -> dict:
+        """Several processes of one instance start for the first time at
+        once (a 'pull' and a monitoring 'list', a 'fetch' from cron): each
+        must start, and the instance must end with one instance_id
+        (Tomislav PBT-053: every process writes the same 'instance_id.tmp'
+        and renames it, so one renames another's file away and exits 1).
+        The processes wait for a start file in a busy loop, so that they
+        read the configuration within a millisecond or so of each other;
+        the race is timing-dependent, hence several rounds."""
+        binsrv = self.binsrv("concurrent_first_starts")
+        binsrv.write_config()
+        go = binsrv.workdir / "go"
+        rounds, processes = 20, 6
+        failures = []
+        for round_number in range(rounds):
+            shutil.rmtree(binsrv.local_settings, ignore_errors=True)
+            binsrv.local_settings.mkdir(parents=True)
+            go.unlink(missing_ok=True)
+            started = [subprocess.Popen(
+                ["sh", "-c", 'while [ ! -e "$1" ]; do :; done; '
+                 'exec "$2" list "$3"', "sh", str(go), str(binsrv.binary),
+                 str(binsrv.config_path)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                env=environment()) for _ in range(processes)]
+            time.sleep(0.2)
+            go.touch()
+            for process in started:
+                try:
+                    output, errors = process.communicate(timeout=120)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    output, errors = process.communicate()
+                if process.returncode != 0:
+                    failures.append({"round": round_number,
+                                     "exit_code": process.returncode,
+                                     "output": (output + errors)[-240:]})
+            id_path = binsrv.local_settings / "instance_id"
+            content = (id_path.read_text().strip() if id_path.is_file()
+                       else None)
+            if content is None or not UUID.match(content):
+                failures.append({"round": round_number, "id": content})
+        return {"rounds": rounds, "processes_per_round": processes,
+                "failures": len(failures), "first_failures": failures[:3],
+                "ok": not failures}
+
     def no_instance_section(self) -> dict:
         run = self.list_run("no_instance_section",
                             config_edit=lambda config: config.pop("instance"))
@@ -835,7 +885,7 @@ FAULT_CASES = ["fault_write_enospc", "fault_open_erofs", "fault_fsync_eio",
                "fault_rename", "fault_unlink", "fault_transient"]
 ID_CASES = ["readonly_without_id", "readonly_with_id", "padded_id",
             "uppercase_id", "id_is_directory", "leftover_tmp",
-            "no_instance_section"]
+            "concurrent_first_starts", "no_instance_section"]
 
 
 def main():

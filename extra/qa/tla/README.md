@@ -158,9 +158,30 @@ The reader side:
 
 | Model | Checks | Result (2026-12-04) |
 |---|---|---|
-| `listener_nocrash` | `NoReaderError`, `GotIsPrefix` (the replica gets the stored stream in order), liveness `CatchesUp` | pass (1,505 states) |
+| `listener_nocrash` | `NoReaderError`, `GotIsPrefix` (the replica gets the stored stream in order), liveness `CatchesUp`; with a `pull` kill (`MaxKills` 1) | pass (3,306 states) |
 | `listener_crash` | the same, with one source crash right after a rotation (ticket 6's trigger) | `NoReaderError` violated: ticket 107 |
 
 In `listener_crash`, the collector closes the new binlog with only its preamble buffered, so that binlog stays magic-only. Any reader that reaches it is dropped, and so is every retry. The binary does the same: see `reader_after_source_crash_test.py`.
 
 An earlier version of this model let a checkpoint split the preamble, which gave a FORMAT_DESCRIPTION-only binlog and a different error ("Failed to determine size of PREVIOUS_GTIDS_LOG event"). The binary does not do that. With `checkpoint_size` `"1"`, every fsync slowed by 30 ms and 10 caught-up clients over 60 rotations, the two preamble events were processed 0.3 ms apart and nothing failed. The model now follows the boundary rule above.
+
+## GTID mode: `PbsListenerGtid.tla`
+
+`PbsListenerGtid.tla` models auto-positioning replicas of a rewrite-mode storage. It covers `sender_context.cpp`, `sender_single_file_context.cpp`, `collector_context.cpp` and `reader_context.cpp`.
+
+The collector side:
+
+- Transactions are written in steps, with checkpoints in between.
+- A full binlog is closed (its ROTATE flushed), and then the next one is created.
+- `pull` can be killed and the source connection can drop.
+- After a (re)start, `pull` continues the last binlog. It writes the preamble again only if that binlog holds just the magic, and its first transaction skips the rotation check (`is_fresh()`).
+
+The reader side:
+
+- One replica, starting from any GTID set (with gaps, and with GTIDs PBS does not have yet).
+- It auto-positions to the first binlog whose GTIDs it does not all have, receives what it lacks, skips the rest, and may reconnect. It is also reconnected whenever `pull` is killed.
+
+| Model | Checks | Result (2026-12-04) |
+|---|---|---|
+| `listener_gtid_nosplit` | `NoReaderError`, `NothingAfterRotate`, `StoredOnce`, `ExactlyOnce` (no transaction twice, none the replica had), `NoGaps`; liveness `CatchesUp`. Closing and creating a binlog is one step | pass (49,640 states) |
+| `listener_gtid_split` | the same, with a kill possible between the two steps | `NothingAfterRotate` violated: ticket 89 (PBS-165). The restarted `pull` continues the closed binlog and stores the next transaction behind its ROTATE. The replica's checks still pass without that invariant (79,400 states): what replicas get stays correct |

@@ -38,7 +38,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
-CONSTANTS MaxBinlogs, MaxTrx, MaxReconnects, MaxSourceCrashes
+CONSTANTS MaxBinlogs, MaxTrx, MaxReconnects, MaxSourceCrashes, MaxKills
 
 Ev(k, id) == [k |-> k, id |-> id]
 Max(S) == CHOOSE x \in S : \A y \in S : y <= x
@@ -51,15 +51,16 @@ VARIABLES
     rf, rp,     \* reader: binlog index, next event index (1-based)
     got,        \* events the replica received, in order
     reconnects,
-    crashes
+    crashes,
+    kills
 
-vars == <<stored, buf, nextId, rd, rf, rp, got, reconnects, crashes>>
-wVars == <<stored, buf, nextId, crashes>>
+vars == <<stored, buf, nextId, rd, rf, rp, got, reconnects, crashes, kills>>
+wVars == <<stored, buf, nextId, crashes, kills>>
 rVars == <<rd, rf, rp, got, reconnects>>
 
 Init ==
     /\ stored = <<<<>>>> /\ buf = <<Ev("fde", 0), Ev("pg", 0)>>
-    /\ nextId = 1 /\ crashes = 0
+    /\ nextId = 1 /\ crashes = 0 /\ kills = 0
     /\ rd = "start" /\ rf = 0 /\ rp = 0 /\ got = <<>> /\ reconnects = 0
 
 -----------------------------------------------------------------------------
@@ -73,7 +74,7 @@ Trx ==
     /\ nextId <= MaxTrx /\ ~InTrx(buf)
     /\ buf' = buf \o <<Ev("b", nextId), Ev("e", nextId)>>
     /\ nextId' = nextId + 1
-    /\ UNCHANGED <<stored, crashes>> /\ UNCHANGED rVars
+    /\ UNCHANGED <<stored, crashes, kills>> /\ UNCHANGED rVars
 
 \* the buffered events up to the last transaction boundary (after a
 \* transaction's end or a ROTATE)
@@ -85,7 +86,7 @@ Checkpoint ==
     /\ \E k \in Bounds(buf) :
          /\ stored' = [stored EXCEPT ![Last] = @ \o SubSeq(buf, 1, k)]
          /\ buf' = SubSeq(buf, k + 1, Len(buf))
-    /\ UNCHANGED <<nextId, crashes>> /\ UNCHANGED rVars
+    /\ UNCHANGED <<nextId, crashes, kills>> /\ UNCHANGED rVars
 
 \* the source's ROTATE: stored, flushed, the binlog closed, the next one
 \* created (magic payload only) with its preamble buffered
@@ -94,7 +95,7 @@ Rotate ==
     /\ stored' = Append([stored EXCEPT ![Last] = @ \o buf \o <<Ev("rot", 0)>>],
                         <<>>)
     /\ buf' = <<Ev("fde", 0), Ev("pg", 0)>>
-    /\ UNCHANGED <<nextId, crashes>> /\ UNCHANGED rVars
+    /\ UNCHANGED <<nextId, crashes, kills>> /\ UNCHANGED rVars
 
 \* the source killed right after a rotation (ticket 6): the new binlog is
 \* closed with only its preamble buffered, which close_binlog() drops
@@ -105,7 +106,7 @@ SourceCrashAfterRotate ==
                            SubSeq(buf, 1, Flushable(buf))], <<>>)
     /\ buf' = <<Ev("fde", 0), Ev("pg", 0)>>
     /\ crashes' = crashes + 1
-    /\ UNCHANGED nextId /\ UNCHANGED rVars
+    /\ UNCHANGED <<nextId, kills>> /\ UNCHANGED rVars
 
 -----------------------------------------------------------------------------
 (* Reader.                                                                 *)
@@ -151,8 +152,33 @@ Reconnect ==
     /\ rd' = "preamble"
     /\ UNCHANGED <<rf, rp, got>> /\ UNCHANGED wVars
 
+\* pull killed and started again: the buffer is lost and the source re-sends
+\* what was not flushed (the dump resumes at the flushed end of the last
+\* binlog); a last binlog holding only the magic gets its preamble again
+\* (the dump starts at position 4), one closed by a ROTATE is followed by
+\* the next (the source moves on); the listener goes down with pull, so the
+\* replica reconnects from where it is
+Kill ==
+    /\ kills < MaxKills
+    /\ kills' = kills + 1
+    /\ LET last == stored[Last]
+           ids == UNION {{stored[i][k].id :
+                            k \in {j \in DOMAIN stored[i] :
+                                     stored[i][j].k = "e"}} :
+                         i \in DOMAIN stored}
+       IN /\ nextId' = Max(ids \cup {0}) + 1
+          /\ IF Len(last) > 0 /\ last[Len(last)].k = "rot"
+             THEN /\ Len(stored) < MaxBinlogs
+                  /\ stored' = Append(stored, <<>>)
+                  /\ buf' = <<Ev("fde", 0), Ev("pg", 0)>>
+             ELSE /\ UNCHANGED stored
+                  /\ buf' = IF Len(last) = 0
+                            THEN <<Ev("fde", 0), Ev("pg", 0)>> ELSE <<>>
+    /\ rd' = IF rd \in {"preamble", "main"} THEN "preamble" ELSE rd
+    /\ UNCHANGED <<rf, rp, got, reconnects, crashes>>
+
 Next == Trx \/ Checkpoint \/ Rotate \/ SourceCrashAfterRotate \/ Start
-        \/ Preamble \/ Next1 \/ Reconnect
+        \/ Preamble \/ Next1 \/ Reconnect \/ Kill
 
 Fairness == WF_vars(Start) /\ WF_vars(Preamble) /\ WF_vars(Next1)
             /\ WF_vars(Checkpoint)

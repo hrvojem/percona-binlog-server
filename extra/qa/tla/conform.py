@@ -4,6 +4,10 @@ after a crash and compare its decision with the model's.
 
 usage: conform.py <shapes.json> <binlog_server> <source storage dir> <workdir>
 
+<source storage dir> may be 'synthetic': binlog bytes are then made up
+(the magic payload and filler), which is enough because recovery reads
+sizes, never events.
+
 The source storage provides real binlog bytes for binlog.000001..4. A model
 data file of length 0 / 1 / 2 units becomes an empty file / the 4-byte magic
 payload / the whole source binlog; a metadata size of 1 / 2 units becomes 4 /
@@ -15,8 +19,18 @@ import json, os, shutil, subprocess, sys
 shapes_path, binsrv, src, work = sys.argv[1:5]
 work = os.path.abspath(work)
 shapes = json.load(open(shapes_path))
-src_bytes = {n: open(f'{src}/binlog.{n:06d}', 'rb').read() for n in range(1, 5)}
-meta_tpl = json.load(open(f'{src}/binlog.000001.json'))
+if src == 'synthetic':
+    # recovery never parses events: the binlog magic and filler bytes do
+    src_bytes = {n: b'\xfebin' + bytes([n]) * (1000 + 37 * n)
+                 for n in range(1, 5)}
+    meta_tpl = {'version': 1, 'size': 0,
+                'min_timestamp': '2026-01-01T00:00:00',
+                'max_timestamp': '2026-01-01T00:00:01',
+                'last_sequence_number': 1}
+else:
+    src_bytes = {n: open(f'{src}/binlog.{n:06d}', 'rb').read()
+                 for n in range(1, 5)}
+    meta_tpl = json.load(open(f'{src}/binlog.000001.json'))
 
 def unit_bytes(n, units):
     return {0: b'', 1: src_bytes[n][:4], 2: src_bytes[n]}[units]

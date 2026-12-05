@@ -289,6 +289,11 @@ def harness_command(args, workdir: Path) -> list:
             "--workdir", str(workdir)]
     common = base + ["--port", str(args.port)]
     mode = ["--mode", args.mode] if args.mode else []
+    if args.harness == "pull_replica_test" and args.cases:
+        # --cases mts: a multi-threaded replica of pull, cases
+        # '<mode>/<config>'
+        return script + common + ["--cases", args.cases, "--modes",
+                                  args.mode or "position,gtid"]
     if args.harness in ("pull_replica_test", "pull_heartbeat_test",
                         "pull_tls_test"):
         return script + common
@@ -371,6 +376,18 @@ def harness_command(args, workdir: Path) -> list:
             ["--storage", "s3", "--s3-endpoint", args.s3_endpoint,
              "--s3-bucket-dir", str(args.s3_bucket_dir)]
             if args.storage == "s3" else [])
+    if args.harness == "listener_differential_test":
+        # --source-gtid: a position-mode PBS of a GTID source, cases
+        # '<mode>/<case>/source-gtid'
+        return script + common + mode + (
+            ["--source-gtid"] if args.source_gtid else [])
+    if args.harness == "source_change_test" and args.cases:
+        return script + common + mode + ["--scenarios", args.cases]
+    if args.harness == "tla_models_test":
+        # no MySQL; Java and the TLA+ tools
+        return script + ["--binsrv", str(args.binsrv), "--workdir",
+                         str(workdir), "--java", str(args.java),
+                         "--tla2tools", str(args.tla2tools)]
     if args.harness == "listener_command_fuzz_test":
         # --tls: the same cases over TLS, reported as '<mode>/<case>/tls'
         return script + common + mode + (["--tls"] if args.tls else [])
@@ -394,7 +411,9 @@ def harness_command(args, workdir: Path) -> list:
                         "resource_exhaustion_test",
                         "pull_two_sided_attack_test",
                         "stuck_storage_recovery_test", "log_hygiene_test",
-                        "source_reply_test"):
+                        "source_reply_test", "gtid_text_oracle_test",
+                        "group_replication_test", "event_variety_test",
+                        "reader_after_source_crash_test"):
         return script + common + mode
     if args.harness == "clock_test":
         # the binlog_server process runs under libfaketime; the nightly
@@ -439,7 +458,11 @@ def harness_cases(args, returncode: int, output: str, lines: list,
                         "resource_exhaustion_test",
                         "pull_two_sided_attack_test",
                         "stuck_storage_recovery_test", "log_hygiene_test",
-                        "clock_test", "source_reply_test", "shadow_test"):
+                        "clock_test", "source_reply_test", "shadow_test",
+                        "gtid_text_oracle_test",
+                        "listener_differential_test",
+                        "group_replication_test", "tla_models_test",
+                        "reader_after_source_crash_test"):
         cases = []
         for result, _ in objects:
             if "case" not in result:
@@ -465,6 +488,9 @@ def harness_cases(args, returncode: int, output: str, lines: list,
             if result.get("tls"):
                 # listener_command_fuzz_test --tls
                 suffix += "/tls"
+            if result.get("source_gtid"):
+                # listener_differential_test --source-gtid
+                suffix += "/source-gtid"
             if result.get("storage") == "s3" and not suffix.endswith("s3"):
                 # hostile_source_pull_test, truncated_transaction_test and
                 # purge_search_tamper_test with --storage s3
@@ -472,6 +498,21 @@ def harness_cases(args, returncode: int, output: str, lines: list,
             # stuck_storage_recovery_test names its cases '<mode>/...'
             name = str(result["case"]).removeprefix(f"{mode}/")
             cases.append((f"{mode}/{name}{suffix}",
+                          not result.get("ok"), reason[:240], None, None,
+                          None))
+        return cases
+    if args.harness == "event_variety_test":
+        # one line per variety: '<mode>/<variety>'
+        cases = []
+        for result, _ in objects:
+            if "variety" not in result:
+                continue
+            reason = ""
+            if not result.get("ok"):
+                reason = json.dumps({key: value for key, value in
+                                     result.items()
+                                     if key not in ("variety", "ok")})
+            cases.append((f"{mode}/{result['variety']}",
                           not result.get("ok"), reason[:240], None, None,
                           None))
         return cases
@@ -737,6 +778,11 @@ def precondition_failure(args) -> str:
             args.shadow and Path(args.shadow).is_file()):
         return (f"the shadow binary {args.shadow} does not exist "
                 "(extra/qa/shadow/build_shadow.sh)")
+    if args.harness == "tla_models_test" and not (
+            args.tla2tools and Path(args.tla2tools).is_file() and
+            shutil.which(str(args.java))):
+        return (f"the TLA+ tools are missing: java {args.java}, "
+                f"tla2tools.jar {args.tla2tools} (extra/qa/tla/README.md)")
     return ""
 
 
@@ -1078,6 +1124,15 @@ def main():
     parser.add_argument("--shadow", type=Path,
                         help="shadow_test's patched shadow binary")
     parser.add_argument("--toxiproxy-api", default="http://127.0.0.1:8474")
+    parser.add_argument("--source-gtid", action="store_true",
+                        help="listener_differential_test: a GTID source of "
+                        "a position-mode PBS")
+    parser.add_argument("--cases", default="",
+                        help="pull_replica_test --cases (e.g. mts), "
+                        "source_change_test --scenarios")
+    parser.add_argument("--java", type=Path, default=Path("java"),
+                        help="tla_models_test")
+    parser.add_argument("--tla2tools", type=Path, help="tla_models_test")
     parser.add_argument("--tls", action="store_true",
                         help="listener_command_fuzz_test: log in over TLS")
     parser.add_argument("--connections", type=int, default=3000,

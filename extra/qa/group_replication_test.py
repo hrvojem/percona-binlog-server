@@ -572,7 +572,14 @@ class GroupTest:
         result["replica_errors"] = thread_errors(self.replica)
         acknowledged = set().union(*(w.acknowledged for w in self.writers))
         group_ids = ids_of(reference)
-        replica_ids = ids_of(self.replica)
+        try:
+            replica_ids = ids_of(self.replica)
+        except RuntimeError as error:
+            # the replica never got the schema (its I/O thread refused the
+            # source, e.g. ticket 30: a position-mode PBS reports
+            # GTID_MODE = OFF); 'replica_errors' says why
+            replica_ids = set()
+            result["replica_rows"] = str(error).splitlines()[0][:200]
         result["acknowledged_inserts"] = len(acknowledged)
         result["lost_acknowledged"] = sorted(acknowledged - replica_ids)[:20]
         result["lost_in_group"] = sorted(acknowledged - group_ids)[:20]
@@ -604,7 +611,11 @@ class GroupTest:
             not result["replica_errors"] and
             not result["lost_acknowledged"] and not result["lost_in_group"]
             and not twice and result.get("storage_equals_group", True) and
-            result["view_changes_stored"] > 0 and result["pull_alive"] and
+            # MySQL 8.3 and later write no VIEW_CHANGE events: only what
+            # the primary has must be stored
+            (result["view_changes_stored"] > 0 or
+             result["view_changes_on_primary"] == 0) and
+            result["pull_alive"] and
             result.get("ok", True))
         if not result["ok"]:
             result["pull_log"] = self.binsrv.log_tail(8)[-1200:]

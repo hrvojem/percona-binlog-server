@@ -16,7 +16,10 @@
 # truncated_transaction_test, damaged_binlog_consumers_test, keyring_test,
 # resource_exhaustion_test, stuck_storage_recovery_test,
 # pull_two_sided_attack_test, log_hygiene_test, clock_test,
-# source_reply_test) run
+# source_reply_test, gtid_text_oracle_test, listener_differential_test,
+# group_replication_test, event_variety_test, tla_models_test,
+# reader_after_source_crash_test, and the 'pull_replica_test --cases mts'
+# and 'source_change_test --scenarios gtid_mode,...' entries) run
 # about once a week,
 # so their known failures show up on those nights only.
 # A sanitizer report is never covered by a pattern line (its reason names
@@ -480,3 +483,30 @@ config_contract_test */readme/sample_keys_documented  README doc error (NEW): th
 config_contract_test */readme/unit_multipliers  README doc error (NEW): README.md:656 says 'G' means 2^30 but the example is '42 * 2^20' bytes
 config_contract_test */readme/json_blocks_parse  README doc error (NEW): the search_by_gtid_set / purge_binlogs output examples (README.md:342, 416, 457) have trailing commas and are not valid JSON
 config_contract_test */readme/list_output_keys  README doc error (NEW): every JSON response carries '"version": 1', the README examples (README.md:198 and the others) do not show it
+gtid_text_oracle_test */trailing_text_ignored  Tomislav PBT-001: the GTID set parser ignores trailing text ('U:1x' reads as 'U:1'); MySQL rejects it
+gtid_text_oracle_test */space_before_comma  Tomislav PBT-001: a space before ',' ends the parse, later UUID sets are dropped
+gtid_text_oracle_test */tag_case  Tomislav PBT-004: GTID tags are case-sensitive; MySQL folds them to lower case
+gtid_text_oracle_test */gno_out_of_range  PBS-70: GNOs outside the valid range (0, an empty interval end, overflow past 64 bits)
+gtid_text_oracle_test */gno_int64_max  PBS-70 (update 2026-12-04): PBS accepts GNO 9223372036854775807; MySQL's largest is 2^63 - 2
+gtid_text_oracle_test */empty_interval  ticket 104: 'U:1-' (MySQL: the empty set) is rejected
+gtid_text_oracle_test */empty_uuid_set  ticket 104: a UUID without intervals and stray commas ('U', 'U:1,', ',U:1') are rejected
+gtid_text_oracle_test */gno_number_syntax  ticket 104: '+1' and leading zeros ('010') are rejected
+gtid_text_oracle_test */whitespace_not_skipped  ticket 104: whitespace other than after a comma is rejected
+gtid_text_oracle_test */other_mysql_accepts_pbs_rejects  ticket 104: sets whose later part fails PBS's grammar while MySQL keeps the earlier intervals
+listener_differential_test */statements_replica*  PBS-185: the semisync probe (SELECT @@global.rpl_semi_sync_source_enabled / _master_enabled) gets ER 1064 instead of 1193, and 'SET @rpl_semi_sync_replica = 1, ...' ER 1064 instead of OK; with a GTID source also PBS-102 (GTID_MODE reported as OFF)
+listener_differential_test */statements_near_miss*  PBS-103: prefixes of the known statements are accepted; ticket 97: the demo query is answered
+listener_differential_test */statements_line_feed*  Tomislav PBT-095: a statement followed by a line feed and more text is accepted as the known one
+listener_differential_test */binlog_dump_errors*  Tomislav PBT-037: dumps MySQL refuses with ER 1236 end with a closed connection
+listener_differential_test */binlog_dump_names*  PBS-187: './binlog.000001', a path or a name with a trailing NUL is closed without an error (MySQL streams the binlog); Tomislav PBT-037: a trailing space gets no ER 1236
+listener_differential_test */heartbeat_v1*  Tomislav PBT-048: HEARTBEAT_V2 events are sent to a client that did not ask for them
+listener_differential_test gtid/binlog_dump_gtid_sets  Tomislav PBT-037: GTID sets MySQL refuses with ER 1236 get EOF, an idle dump or more transactions
+listener_differential_test position/binlog_dump_gtid_sets/source-gtid  PBS-102 (won't do): a position-mode PBS refuses GTID auto-positioning (ER 1236 where MySQL streams)
+listener_differential_test position/replica_conversation/source-gtid  PBS-102 (won't do): a position-mode PBS of a GTID source reports GTID_MODE OFF and refuses the replica's GTID dump
+source_change_test gtid/gtid_mode*  ticket 102: pull exits on the source's ER 1236 whenever it (re)connects while gtid_mode is not ON, so the replica of pull ends short
+group_replication_test position/*  PBS-102 (won't do): the replica's I/O thread refuses a position-mode PBS that reports GTID_MODE = OFF (Group Replication members need GTIDs)
+tla_models_test tla/model/fs_gap  ticket 106: an interrupted creation of a binlog whose sequence number is not the next one is not recovered
+tla_models_test tla/model/pull_exit  ticket 102: pull exits on dump errors a later reconnect would get past
+tla_models_test tla/model/pullpos_reset  PBS-141: after RESET BINARY LOGS the source's new binlog.000001 is appended to the stored one
+tla_models_test tla/model/listener_crash  ticket 107: after a source crash right after a rotation the magic-only binlog stops every reader
+tla_models_test tla/model/listener_gtid_split  PBS-165: a kill between closing a binlog and creating the next stores transactions behind its ROTATE
+reader_after_source_crash_test position/*  ticket 107: no client of pull reads past the binlog left as the magic only after a source crash right after a rotation

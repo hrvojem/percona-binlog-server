@@ -763,16 +763,20 @@ class Context:
         self.next_replica_id += 1
         return self.next_replica_id
 
-    def both(self, conversation) -> "tuple":
-        """Runs 'conversation(client)' on a new session with each server."""
+    def both(self, conversation, pbs_conversation=None) -> "tuple":
+        """Runs 'conversation(client)' on a new session with each server
+        ('pbs_conversation' instead with PBS, if given)."""
         answers = []
         for endpoint in (self.mysql, self.pbs):
             client = endpoint.session()
             if client is None:
                 answers.append({"kind": "login failed"})
                 continue
+            talk = conversation
+            if endpoint is self.pbs and pbs_conversation is not None:
+                talk = pbs_conversation
             try:
-                answers.append(conversation(client))
+                answers.append(talk(client))
             finally:
                 client.close()
             if endpoint is self.pbs and self.pull.poll() is not None:
@@ -1032,9 +1036,15 @@ def run_dump(ctx: Context, case: str, label: str, payload: bytes,
              checksum: bool = True, declare: "bytes | None" = CHECKSUM_ON,
              heartbeat_ns: int = 0, structure: bool = True,
              end_only: bool = False, quiet: float = QUIET_SECONDS,
-             seconds: float = 30.0, known=dump_ticket) -> dict:
-    mysql, pbs = ctx.both(dump_conversation(ctx, payload, declare,
-                                            heartbeat_ns, quiet, seconds))
+             seconds: float = 30.0, known=dump_ticket,
+             pbs_payload: "bytes | None" = None) -> dict:
+    """'pbs_payload': a different request for PBS (the same dump of PBS's
+    own binlog when its storage names binlogs differently)."""
+    mysql, pbs = ctx.both(
+        dump_conversation(ctx, payload, declare, heartbeat_ns, quiet,
+                          seconds),
+        None if pbs_payload is None else dump_conversation(
+            ctx, pbs_payload, declare, heartbeat_ns, quiet, seconds))
     if "dump" not in mysql or "dump" not in pbs:
         ctx.record(case, "login failed", f"MySQL {mysql}, PBS {pbs}", label,
                    True, None, 0)
@@ -1138,18 +1148,34 @@ def case_binlog_dump_names(ctx: Context) -> dict:
     return {"dumps": len(names)}
 
 
+def pbs_last_binlog(ctx: Context) -> "bytes | None":
+    """The last binlog in PBS's storage when it names binlogs itself (GTID
+    mode, rewrite): a position dump must name it there, not the source's."""
+    if not ctx.pbs_gtid:
+        return None
+    index = Path(ctx.binsrv.storage) / "binlog.index"
+    lines = [line for line in index.read_text().splitlines() if line]
+    return Path(lines[-1]).name.encode()
+
+
 def case_binlog_dump_flags(ctx: Context) -> dict:
     case = "binlog_dump_flags"
     end_only = ctx.pbs_gtid
     names = [ctx.binlogs[-1][0]] + ([] if end_only else [ctx.binlogs[0][0]])
+    own = pbs_last_binlog(ctx)
     count = 0
     for name in names:
         for flags in (0x0, 0x1, 0x2, 0x3, 0x4, 0x8000, 0xFFFF):
             for server_id in (0, None):
                 server_id = ctx.replica_id() if server_id is None else 0
-                run_dump(ctx, case, dump_label(name, 4, flags, server_id),
+                label = dump_label(name, 4, flags, server_id)
+                if own is not None:
+                    label += f" (PBS: {own.decode()})"
+                run_dump(ctx, case, label,
                          com_binlog_dump(4, flags, server_id, name),
-                         end_only=end_only)
+                         end_only=end_only,
+                         pbs_payload=None if own is None else
+                         com_binlog_dump(4, flags, server_id, own))
                 count += 1
     return {"dumps": count}
 
@@ -1157,16 +1183,20 @@ def case_binlog_dump_flags(ctx: Context) -> dict:
 def case_binlog_dump_checksum(ctx: Context) -> dict:
     case = "binlog_dump_checksum"
     name = ctx.binlogs[-1][0] if ctx.pbs_gtid else ctx.binlogs[0][0]
+    own = pbs_last_binlog(ctx)
     count = 0
     for declare, label in ((CHECKSUM_NONE, "after checksum NONE"),
                            (None, "without a checksum declaration"),
                            (CHECKSUM_GLOBAL, "after @@global.binlog_checksum")):
         server_id = ctx.replica_id()
         run_dump(ctx, case, dump_label(name, 4, NON_BLOCKING, server_id) +
-                 " " + label,
+                 " " + label +
+                 ("" if own is None else f" (PBS: {own.decode()})"),
                  com_binlog_dump(4, NON_BLOCKING, server_id, name),
                  checksum=declare != CHECKSUM_NONE and declare is not None,
-                 declare=declare, end_only=ctx.pbs_gtid)
+                 declare=declare, end_only=ctx.pbs_gtid,
+                 pbs_payload=None if own is None else
+                 com_binlog_dump(4, NON_BLOCKING, server_id, own))
         count += 1
     return {"dumps": count}
 
@@ -1179,7 +1209,10 @@ def heartbeat_case(flags: int):
         if ctx.pbs_gtid:
             # other files: only the heartbeat types are comparable, and the
             # dump of everything stored ends where both sources idle
-            payload = com_binlog_dump_gtid(flags, server_id, b"", 4, b"")
+            # the empty GTID set: n_sids = 0 (8 bytes); no data at all is
+            # malformed (MySQL: ER 1773)
+            payload = com_binlog_dump_gtid(flags, server_id, b"", 4,
+                                           b"\x00" * 8)
             label = (f"COM_BINLOG_DUMP_GTID of everything, flags {flags:#x}, "
                      f"heartbeat period {HEARTBEAT_PERIOD_NS} ns")
         else:

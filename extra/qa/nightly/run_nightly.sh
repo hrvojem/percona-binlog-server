@@ -73,7 +73,7 @@ export PATH=/usr/local/bin:/usr/bin:/bin
 export AWS_EC2_METADATA_DISABLED=true
 
 WS=${WS:-$HOME/ws}
-SRC=$WS/percona-binlog-server
+SRC=${SRC:-$WS/percona-binlog-server}
 NIGHTLY=${NIGHTLY:-$WS/nightly}
 KEEP_DAYS=30
 CASE_TIMEOUT=3600
@@ -129,9 +129,12 @@ OLD_BINSRV=${OLD_BINSRV:-$WS/pbs-0.4.1-build/binlog_server}
 # the S3 variant of fetch_crash_test, every night (the local S3 server)
 QA_S3_EXAMPLES=${QA_S3_EXAMPLES:-5}
 S3_BUCKET_DIR=${S3_BUCKET_DIR:-$WS/s3/data/pbs-mtr}
+# tla_models_test: Java and the TLA+ tools (extra/qa/tla/README.md)
+TLA_JAVA=${TLA_JAVA:-$WS/tla/jre/bin/java}
+TLA_TOOLS=${TLA_TOOLS:-$WS/tla/tla2tools.jar}
 # the rotation of the heavier QA harnesses: '<weekday>:<harness>/<mode>'
 # (weekday 1-7 is Monday-Sunday, date +%u); 4-15 min a night (README.md)
-QA_ROTATION=${QA_ROTATION:-"1:s3_fault_sweep/position 1:pull_versions/9.7 2:disk_fault_sweep/position 2:pull_versions/8.0 3:network_fault_test/position 3:large_binlog_test/position 4:listener_fuzz_test/position 4:listener_fuzz_test/gtid 4:source_change_test/position 4:source_change_test/gtid 4:pull_versions/ps-8.4 5:s3_fault_sweep/gtid 5:large_binlog_test_s3/position 6:disk_fault_sweep/gtid 6:pull_load_test/position 6:pull_versions/ps-9.7 7:network_fault_test/gtid 7:pull_soak_test/position 5:pull_soak_test/gtid 3:log_hygiene_test/position 6:log_hygiene_test/gtid 6:clock_test/position 7:clock_test/gtid 2:source_reply_test/position 5:source_reply_test/gtid 2:listener_exhaustion_test/position 5:file_security_test/position 1:hostile_source_test/position 3:secrets_exposure_test/position 4:upstream_tls_test/position 6:listener_replica_dos_test/gtid 2:metadata_tamper_test/position 6:metadata_tamper_test/gtid 7:listener_login_test/position 3:listener_command_fuzz_test/position 1:tls_config_test/position 4:replica_tamper_test/position 6:final_flush_test/position 7:replica_tamper_test/gtid 1:hostile_source_test/gtid 5:s3_upload_tamper_test/position 5:listener_command_fuzz_test_tls/gtid 2:checkpoint_loss_test/position 3:rewrite_attack_test/gtid 1:hostile_source_pull_test/position 6:hostile_source_pull_test_rewrite/gtid 2:purge_search_tamper_test/gtid 3:truncated_transaction_test/position 5:truncated_transaction_test/gtid 7:truncated_transaction_test_rewrite/gtid 5:damaged_binlog_consumers_test/position 7:damaged_binlog_consumers_test/gtid 2:keyring_test/position 4:keyring_test/gtid 3:resource_exhaustion_test/position 6:resource_exhaustion_test/gtid 1:stuck_storage_recovery_test/position 5:stuck_storage_recovery_test/gtid 2:pull_two_sided_attack_test/position 7:pull_two_sided_attack_test/gtid 1:hostile_source_pull_test_s3/position 3:truncated_transaction_test_s3/gtid 7:purge_search_tamper_test_s3/gtid 3:shadow_test/position 7:shadow_test/gtid"}
+QA_ROTATION=${QA_ROTATION:-"1:s3_fault_sweep/position 1:pull_versions/9.7 2:disk_fault_sweep/position 2:pull_versions/8.0 3:network_fault_test/position 3:large_binlog_test/position 4:listener_fuzz_test/position 4:listener_fuzz_test/gtid 4:source_change_test/position 4:source_change_test/gtid 4:pull_versions/ps-8.4 5:s3_fault_sweep/gtid 5:large_binlog_test_s3/position 6:disk_fault_sweep/gtid 6:pull_load_test/position 6:pull_versions/ps-9.7 7:network_fault_test/gtid 7:pull_soak_test/position 5:pull_soak_test/gtid 3:log_hygiene_test/position 6:log_hygiene_test/gtid 6:clock_test/position 7:clock_test/gtid 2:source_reply_test/position 5:source_reply_test/gtid 2:listener_exhaustion_test/position 5:file_security_test/position 1:hostile_source_test/position 3:secrets_exposure_test/position 4:upstream_tls_test/position 6:listener_replica_dos_test/gtid 2:metadata_tamper_test/position 6:metadata_tamper_test/gtid 7:listener_login_test/position 3:listener_command_fuzz_test/position 1:tls_config_test/position 4:replica_tamper_test/position 6:final_flush_test/position 7:replica_tamper_test/gtid 1:hostile_source_test/gtid 5:s3_upload_tamper_test/position 5:listener_command_fuzz_test_tls/gtid 2:checkpoint_loss_test/position 3:rewrite_attack_test/gtid 1:hostile_source_pull_test/position 6:hostile_source_pull_test_rewrite/gtid 2:purge_search_tamper_test/gtid 3:truncated_transaction_test/position 5:truncated_transaction_test/gtid 7:truncated_transaction_test_rewrite/gtid 5:damaged_binlog_consumers_test/position 7:damaged_binlog_consumers_test/gtid 2:keyring_test/position 4:keyring_test/gtid 3:resource_exhaustion_test/position 6:resource_exhaustion_test/gtid 1:stuck_storage_recovery_test/position 5:stuck_storage_recovery_test/gtid 2:pull_two_sided_attack_test/position 7:pull_two_sided_attack_test/gtid 1:hostile_source_pull_test_s3/position 3:truncated_transaction_test_s3/gtid 7:purge_search_tamper_test_s3/gtid 3:shadow_test/position 7:shadow_test/gtid 1:gtid_text_oracle_test/search 1:listener_differential_test/position 2:event_variety_test/gtid 2:pull_replica_test_mts/gtid 3:group_replication_test/gtid 3:gtid_text_oracle_test/metadata 4:listener_differential_test/gtid 4:source_change_test_gtid_mode/gtid 5:event_variety_test/position 5:pull_replica_test_mts/position 6:tla_models_test/tla 6:listener_differential_test_sgtid/position 7:source_change_test_gtid_mode/position 7:group_replication_test/position 2:reader_after_source_crash_test/position"}
 QA_ROTATION_DAY=${QA_ROTATION_DAY:-$(date -u +%u)}
 # pull_versions on Percona Server: '<label>:<series>:<distribution under
 # $WS/dist>' (8.4 is the release tarball, 9.7 a build of the 9.7 branch,
@@ -795,7 +798,10 @@ if want qa || want rotation; then
         [ "$harness" = log_hygiene_test ] ||
         [ "$harness" = clock_test ] ||
         [ "$harness" = source_reply_test ] ||
-        [ "$harness" = shadow_test ]; then
+        [ "$harness" = shadow_test ] ||
+        [ "$harness" = group_replication_test ] ||
+        [ "$harness" = pull_replica_test_mts ] ||
+        [ "$harness" = tla_models_test ]; then
       build=debug_gcc14
       binsrv=$debug_binsrv
     fi
@@ -1137,6 +1143,65 @@ if want qa || want rotation; then
           "${common[@]}" --workdir "$out/qa/pss-$mode" --storage s3 \
           --s3-bucket-dir "$S3_BUCKET_DIR" \
           --port $((QA_PORT + 1340)) --timeout 2400 ;;
+      gtid_text_oracle_test)
+        # GTID set texts read by MySQL (GTID_SUBTRACT) and by PBS: '--mode
+        # search' through search_by_gtid_set, 'metadata' through binlog
+        # metadata read back by 'list' (cases '<mode>/<class>', 4 min)
+        qa_run gtid_text_oracle_test "gtid_text_oracle_test ($mode)" \
+          "${common[@]}" --workdir "$out/qa/gt-$mode" \
+          --port $((QA_PORT + 1460)) --timeout 1500 ;;
+      listener_differential_test|listener_differential_test_sgtid)
+        # the same statements and dumps to pull's listener and to the MySQL
+        # source; _sgtid: a position-mode PBS of a GTID source (cases
+        # '<mode>/<case>/source-gtid'; 3-4 min)
+        sgtid=()
+        [ "$harness" = listener_differential_test_sgtid ] &&
+          sgtid=(--source-gtid)
+        qa_run listener_differential_test \
+          "listener_differential_test ($mode${sgtid:+, GTID source})" \
+          "${common[@]}" "${sgtid[@]}" --workdir "$out/qa/ld-$mode${sgtid:+-sgtid}" \
+          --port $((QA_PORT + 1440)) --timeout 1500 ;;
+      group_replication_test)
+        # a Group Replication source: joins, failover, rejoin, repoint,
+        # multi-primary (debug build; 9 min gtid, position stops at
+        # ticket 30)
+        qa_run group_replication_test "group_replication_test ($mode)" \
+          "${common[@]}" --workdir "$out/qa/gr-$mode" \
+          --port $((QA_PORT + 1480)) --timeout 2400 ;;
+      event_variety_test)
+        # event types a plain workload never writes (ROWS_QUERY, row
+        # metadata FULL, LOAD DATA, INCIDENT, GIPK, user variables, ...)
+        # stored byte for byte and resumed after kills (9 min)
+        qa_run event_variety_test "event_variety_test ($mode)" \
+          "${common[@]}" --workdir "$out/qa/ev-$mode" \
+          --port $((QA_PORT + 1500)) --timeout 2400 ;;
+      pull_replica_test_mts)
+        # multi-threaded replicas of pull (WRITESET dependencies, ordered
+        # and unordered commits; cases '<mode>/<config>', debug build,
+        # about 10 min)
+        qa_run pull_replica_test "pull_replica_test ($mode, MTS)" \
+          "${common[@]}" --cases mts --workdir "$out/qa/mts-$mode" \
+          --port $((QA_PORT + 1520)) --timeout 2400 ;;
+      source_change_test_gtid_mode)
+        # gtid_mode walked OFF..ON and back while pull runs (8 min)
+        qa_run source_change_test "source_change_test ($mode, gtid_mode)" \
+          "${common[@]}" --cases gtid_mode,gtid_mode_mixed \
+          --workdir "$out/qa/scg-$mode" \
+          --port $((QA_PORT + 1540)) --timeout 2400 ;;
+      reader_after_source_crash_test)
+        # the source killed right after a rotation, then mysqlbinlog and a
+        # replica of pull from the first binlog (ticket 107; 2 min)
+        qa_run reader_after_source_crash_test \
+          "reader_after_source_crash_test ($mode)" \
+          "${common[@]}" --workdir "$out/qa/rsc-$mode" \
+          --port $((QA_PORT + 1560)) --timeout 900 ;;
+      tla_models_test)
+        # the TLA+ models (extra/qa/tla) model-checked with TLC, and the
+        # storage model checked against this build's recovery (no MySQL;
+        # about 12 min)
+        qa_run tla_models_test "tla_models_test" \
+          "${common[@]}" --workdir "$out/qa/tla" \
+          --java "$TLA_JAVA" --tla2tools "$TLA_TOOLS" --timeout 3000 ;;
       *) log "unknown QA_ROTATION harness $harness" ;;
     esac
     log "$harness ($mode) done in $(( ($(date +%s) - stage_started) / 60 )) min"

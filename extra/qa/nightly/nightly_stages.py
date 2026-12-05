@@ -413,7 +413,8 @@ def harness_command(args, workdir: Path) -> list:
                         "stuck_storage_recovery_test", "log_hygiene_test",
                         "source_reply_test", "gtid_text_oracle_test",
                         "group_replication_test", "event_variety_test",
-                        "reader_after_source_crash_test"):
+                        "reader_after_source_crash_test",
+                        "backup_restore_test", "kill_point_test"):
         return script + common + mode
     if args.harness == "clock_test":
         # the binlog_server process runs under libfaketime; the nightly
@@ -462,7 +463,8 @@ def harness_cases(args, returncode: int, output: str, lines: list,
                         "gtid_text_oracle_test",
                         "listener_differential_test",
                         "group_replication_test", "tla_models_test",
-                        "reader_after_source_crash_test"):
+                        "reader_after_source_crash_test",
+                        "backup_restore_test", "kill_point_test"):
         cases = []
         for result, _ in objects:
             if "case" not in result:
@@ -778,6 +780,9 @@ def precondition_failure(args) -> str:
             args.shadow and Path(args.shadow).is_file()):
         return (f"the shadow binary {args.shadow} does not exist "
                 "(extra/qa/shadow/build_shadow.sh)")
+    if args.harness == "kill_point_test" and not shutil.which("strace"):
+        return "strace is not installed (kill_point_test injects SIGKILL "\
+               "with it)"
     if args.harness == "tla_models_test" and not (
             args.tla2tools and Path(args.tla2tools).is_file() and
             shutil.which(str(args.java))):

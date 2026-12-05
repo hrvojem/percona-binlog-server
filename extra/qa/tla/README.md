@@ -185,3 +185,12 @@ The reader side:
 |---|---|---|
 | `listener_gtid_nosplit` | `NoReaderError`, `NothingAfterRotate`, `StoredOnce`, `ExactlyOnce` (no transaction twice, none the replica had), `NoGaps`; liveness `CatchesUp`. Closing and creating a binlog is one step | pass (49,640 states) |
 | `listener_gtid_split` | the same, with a kill possible between the two steps | `NothingAfterRotate` violated: ticket 89 (PBS-165). The restarted `pull` continues the closed binlog and stores the next transaction behind its ROTATE. The replica's checks still pass without that invariant (79,400 states): what replicas get stays correct |
+
+### Checked against the binary: `kill_point_test.py`
+
+`kill_point_test.py` kills `pull` at the storage system calls that correspond to the writer steps of these models, then restarts it. On 2026-12-05, with MySQL 8.4.8, the results were:
+
+- **Position mode:** every kill point passes.
+- **GTID mode:** `create_next`, `meta_new` and `index_new` reproduce PBS-165.
+
+The window for PBS-165 is wider than `PbsListenerGtid.tla` shows. The model creates the next binlog in one step. In the code, creating it takes three steps: the data file, its metadata, and the index entry. A kill anywhere before the index lists the new binlog makes recovery remove that binlog as a leftover of an interrupted rotation. The restarted `pull` then continues the closed binlog. So the whole span from flushing the ROTATE to updating the index is the PBS-165 window, not just the step before the file is created.

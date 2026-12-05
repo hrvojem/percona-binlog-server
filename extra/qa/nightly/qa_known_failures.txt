@@ -510,3 +510,6 @@ tla_models_test tla/model/pullpos_reset  PBS-141: after RESET BINARY LOGS the so
 tla_models_test tla/model/listener_crash  ticket 107: after a source crash right after a rotation the magic-only binlog stops every reader
 tla_models_test tla/model/listener_gtid_split  PBS-165: a kill between closing a binlog and creating the next stores transactions behind its ROTATE
 reader_after_source_crash_test position/*  ticket 107: no client of pull reads past the binlog left as the magic only after a source crash right after a rotation
+kill_point_test gtid/create_next  PBS-165: pull killed after closing a binlog and before creating the next one restarts in the closed binlog and appends behind its ROTATE
+kill_point_test gtid/meta_new  PBS-165: killed after creating the next binlog's data file, before its metadata: recovery removes it and the restart appends behind the previous binlog's ROTATE
+kill_point_test gtid/index_new  PBS-165: killed before the index lists the next binlog: recovery removes it and the restart appends behind the previous binlog's ROTATE

@@ -129,6 +129,11 @@ OLD_BINSRV=${OLD_BINSRV:-$WS/pbs-0.4.1-build/binlog_server}
 # the S3 variant of fetch_crash_test, every night (the local S3 server)
 QA_S3_EXAMPLES=${QA_S3_EXAMPLES:-5}
 S3_BUCKET_DIR=${S3_BUCKET_DIR:-$WS/s3/data/pbs-mtr}
+# shrinkray reduces the input of each new fuzz finding (a venv:
+# python3 -m venv $WS/shrinkray-venv && $WS/shrinkray-venv/bin/pip install
+# shrinkray); missing, the findings are kept as found
+SHRINKRAY=${SHRINKRAY:-$WS/shrinkray-venv/bin/shrinkray}
+FUZZ_SHRINK_SECONDS=${FUZZ_SHRINK_SECONDS:-600}
 # tla_models_test: Java and the TLA+ tools (extra/qa/tla/README.md)
 TLA_JAVA=${TLA_JAVA:-$WS/tla/jre/bin/java}
 TLA_TOOLS=${TLA_TOOLS:-$WS/tla/tla2tools.jar}
@@ -1280,6 +1285,7 @@ if want fuzz; then
       python3 "$NIGHTLY/nightly_stages.py" fuzz --target "$target" \
         --binary "$fuzz_build/fuzz/$target" --corpus "$corpus" \
         --seconds "$FUZZ_SECONDS" --jobs "$FUZZ_JOBS" \
+        --shrinkray "$SHRINKRAY" --shrink-seconds "$FUZZ_SHRINK_SECONDS" \
         --known "$NIGHTLY/fuzz_known_failures.txt" \
         --results "$stage_results" --lines "$stage_lines" --out "$out" \
         >> "$out/nightly.log" 2>&1

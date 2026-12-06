@@ -2012,7 +2012,16 @@ server rather than starting one.
      workers (`FUZZ_JOBS`) against a corpus kept between nights. Each
      distinct finding is a case `<target>/<signature>` of the build `fuzz`,
      compared with `fuzz_known_failures.txt`; see
-     [`fuzz/README.md`](../../fuzz/README.md).
+     [`fuzz/README.md`](../../fuzz/README.md). A new finding's smallest
+     kept input is reduced with
+     [shrinkray](https://github.com/DRMacIver/shrinkray) (`SHRINKRAY`,
+     default `$WS/shrinkray-venv/bin/shrinkray`, up to 10 min each,
+     `FUZZ_SHRINK_SECONDS`) to `<input>.min`, keeping the finding's
+     signature (the check is `nightly_stages.py fuzz-check`). The finding's
+     log names the reduced input and shows it as a hex dump. Without
+     shrinkray, findings are kept as found. Example: a 2,428-byte PBS-68
+     artifact reduces to 163 bytes, an artificial ROTATE and a
+     FORMAT_DESCRIPTION whose server version is `\xff0.0.`.
   7. **Mutation testing** (`mull`), weekly on Sundays (`MULL_DAY`, `all` for
      every run): [Mull](https://github.com/mull-project/mull) builds the
      unit and property tests of the GTID, util and event libraries, the

@@ -47,6 +47,7 @@ import fnmatch
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -965,6 +966,70 @@ def fuzz_signature(output: str, artifact: str) -> str:
     return re.sub(r"\d{3,}", "N", text).strip()
 
 
+def fuzz_check(args) -> int:
+    """Shrinkray's interestingness test for a fuzz finding: 0 when the input
+    (--input) still makes the target (--binary) fail with the same
+    signature (--signature) as the finding."""
+    try:
+        replay = subprocess.run([str(args.binary), str(args.input)],
+                                capture_output=True, text=True,
+                                errors="replace", timeout=60)
+        if replay.returncode == 0:
+            return 1                       # no finding at all
+        output = replay.stdout + replay.stderr
+    except subprocess.TimeoutExpired:
+        output = "ALARM: working on the last Unit for (replay timeout)"
+    return 0 if fuzz_signature(output, "crash-x") == args.signature else 1
+
+
+def hex_dump(data: bytes) -> str:
+    lines = []
+    for offset in range(0, len(data), 16):
+        chunk = data[offset:offset + 16]
+        hexes = " ".join(f"{b:02x}" for b in chunk)
+        text = "".join(chr(b) if 32 <= b < 127 else "." for b in chunk)
+        lines.append(f"{offset:08x}  {hexes:<47}  {text}")
+    return "\n".join(lines)
+
+
+def shrink_finding(args, artifact: Path, signature: str) -> str:
+    """Reduces 'artifact' with shrinkray (--shrinkray) to '<artifact>.min',
+    keeping the finding's signature, for at most --shrink-seconds; returns a
+    description for the finding's log ('' when shrinkray is not there)."""
+    if not args.shrinkray or not Path(args.shrinkray).is_file():
+        return ""
+    shrunk = artifact.with_name(artifact.name + ".min")
+    shutil.copyfile(artifact, shrunk)
+    check = artifact.with_name(artifact.name + ".check.sh")
+    check.write_text(
+        "#!/bin/sh\n"
+        f"exec {shlex.quote(sys.executable)} {shlex.quote(__file__)} "
+        f"fuzz-check --known /dev/null --results /dev/null --lines /dev/null "
+        f"--out /dev/null --binary {shlex.quote(str(args.binary))} "
+        f"--signature {shlex.quote(signature)} --input \"$1\"\n")
+    check.chmod(0o755)
+    started = time.monotonic()
+    try:
+        subprocess.run([str(args.shrinkray), "--ui", "basic",
+                        "--input-type", "arg", "--parallelism",
+                        str(args.jobs), "--timeout", "30",
+                        "--assume-deterministic", str(check), str(shrunk)],
+                       capture_output=True, timeout=args.shrink_seconds,
+                       cwd=artifact.parent)
+        finished = True
+    except subprocess.TimeoutExpired:
+        finished = False      # the file holds the smallest input so far
+    before, after = artifact.stat().st_size, shrunk.stat().st_size
+    for leftover in artifact.parent.glob(artifact.name + ".min.bak"):
+        leftover.unlink()
+    text = (f"shrunk with shrinkray to {shrunk} ({after} of {before} bytes, "
+            f"{time.monotonic() - started:.0f} s"
+            f"{'' if finished else ', stopped at the time limit'})")
+    if after <= 512:
+        text += "\n" + hex_dump(shrunk.read_bytes())
+    return text
+
+
 def run_fuzz(args) -> int:
     """Runs one libFuzzer target for --seconds against its persistent corpus
     (--corpus), reproduces every finding and records one case per distinct
@@ -1015,11 +1080,19 @@ def run_fuzz(args) -> int:
         test_case = f"{args.target}/{slug(signature)[:100]}"
         ticket = match_known(known, args.target, test_case)
         kept = ", ".join(str(artifact) for artifact, _ in findings[:3])
+        shrunk = ""
+        if not ticket:
+            # a new finding: a minimal input to go with it
+            smallest = min((artifact for artifact, _ in findings[:3]),
+                           key=lambda path: path.stat().st_size)
+            shrunk = shrink_finding(args, smallest, signature)
         recorder.record(
             test_case, True, ticket,
             f"{len(findings)} input(s): {signature}"[:300], 0,
             f"{signature}\n\n{len(findings)} input(s); kept: {kept}\n"
-            f"reproduce: {args.binary} <input>\n\n{findings[0][1]}")
+            f"reproduce: {args.binary} <input>\n"
+            + (f"{shrunk}\n" if shrunk else "") +
+            f"\n{findings[0][1]}")
     recorder.record(f"{args.target}/run", False, "", summary, seconds)
     log_path = out / f"fuzz-{args.target}.log"
     log_path.write_text(" ".join(command) + "\n\n" + log_text[-200_000:])
@@ -1074,7 +1147,8 @@ def run_mull(args) -> int:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("stage", choices=["mtr", "qa", "fuzz", "mull"])
+    parser.add_argument("stage", choices=["mtr", "qa", "fuzz", "fuzz-check",
+                                          "mull"])
     parser.add_argument("--dist", type=Path, help="the MySQL distribution")
     parser.add_argument("--series", help="8.0, 8.4, 9.7")
     parser.add_argument("--binsrv", type=Path)
@@ -1152,6 +1226,12 @@ def main():
     parser.add_argument("--corpus", type=Path,
                         help="the target's corpus, kept between runs")
     parser.add_argument("--seconds", type=int, default=900)
+    parser.add_argument("--shrinkray", type=Path,
+                        help="fuzz: shrinkray, to reduce new findings")
+    parser.add_argument("--shrink-seconds", type=int, default=600,
+                        help="fuzz: time limit per shrunk finding")
+    parser.add_argument("--signature", help="fuzz-check: the finding")
+    parser.add_argument("--input", type=Path, help="fuzz-check: the input")
     parser.add_argument("--jobs", type=int, default=8)
     # mull
     parser.add_argument("--mull-script", type=Path,
@@ -1165,6 +1245,8 @@ def main():
         if not (args.mull_script and args.runner and args.build):
             parser.error("mull needs --mull-script, --runner and --build")
         return run_mull(args)
+    if args.stage == "fuzz-check":
+        return fuzz_check(args)
     if args.stage == "fuzz":
         if not (args.target and args.binary and args.corpus):
             parser.error("fuzz needs --target, --binary and --corpus")

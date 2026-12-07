@@ -544,8 +544,9 @@ private:
     binsrv::events::event_storage buffer;
     operations::generate_format_description_event_ex(
         buffer, util::semantic_version{8U, 4U, 8U},
-        binsrv::events::magic_binlog_offset, fde_server_id,
-        /*enable_checksum_algorithm=*/true, /*artificial=*/false);
+        binsrv::events::magic_binlog_offset, util::ctime_timestamp::now(),
+        fde_server_id, /*enable_checksum_algorithm=*/true,
+        /*artificial=*/false);
     storage_->write_event(util::const_byte_span{buffer},
                           /*at_transaction_boundary=*/true,
                           binsrv::gtids::gtid{},
@@ -597,8 +598,9 @@ private:
       binsrv::events::event_storage buffer;
       operations::generate_format_description_event_ex(
           buffer, util::semantic_version{8U, 4U, 8U},
-          binsrv::events::magic_binlog_offset, fde_server_id,
-          /*enable_checksum_algorithm=*/true, /*artificial=*/false);
+          binsrv::events::magic_binlog_offset, util::ctime_timestamp::now(),
+          fde_server_id, /*enable_checksum_algorithm=*/true,
+          /*artificial=*/false);
       store({std::cbegin(buffer), std::cend(buffer)}, false,
             binsrv::gtids::gtid{});
       store(make_previous_gtids_log(position, fde_server_id, previous), true,
@@ -2865,8 +2867,9 @@ BOOST_AUTO_TEST_CASE(ReplicationSourceServesOnlyIndexedBinlogNames) {
       binsrv::events::event_storage fde;
       operations::generate_format_description_event_ex(
           fde, util::semantic_version{8U, 4U, 8U},
-          binsrv::events::magic_binlog_offset, stored_fde_server_id,
-          /*enable_checksum_algorithm=*/true, /*artificial=*/false);
+          binsrv::events::magic_binlog_offset, util::ctime_timestamp::now(),
+          stored_fde_server_id, /*enable_checksum_algorithm=*/true,
+          /*artificial=*/false);
       canary.insert(std::end(canary), std::cbegin(fde), std::cend(fde));
       const auto previous_gtids{
           make_previous_gtids_log(std::size(canary), stored_fde_server_id)};

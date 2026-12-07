@@ -220,7 +220,8 @@ make_storage(const std::filesystem::path &config_path) {
 [[nodiscard]] byte_vector make_fde() {
   events::event_storage buffer;
   operations::generate_format_description_event_ex(
-      buffer, server_version, events::magic_binlog_offset, server_id,
+      buffer, server_version, events::magic_binlog_offset,
+      util::ctime_timestamp::now(), server_id,
       /*enable_checksum_algorithm=*/true, /*artificial=*/false);
   return byte_vector{std::cbegin(buffer), std::cend(buffer)};
 }

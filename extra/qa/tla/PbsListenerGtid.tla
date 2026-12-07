@@ -2,7 +2,8 @@
 (***************************************************************************)
 (* The replication listener of 'pull' in GTID mode (rewrite storage):      *)
 (* auto-positioning replicas reading while the collector writes, with     *)
-(* kills of 'pull' and dropped source connections.                        *)
+(* kills of 'pull' and dropped source connections (the restart rule since *)
+(* the PBS-165 fix of 2026-12-07).                                         *)
 (* Code: src/operations/sender_context.cpp                                 *)
 (* (check_for_non_empty_and_validate_gtid: the first binlog whose          *)
 (* added_gtids are not all in the replica's set, else the last one),       *)
@@ -140,8 +141,13 @@ Kill ==
     /\ kills' = kills + 1
     /\ fresh' = TRUE
     /\ UNCHANGED <<stored, drops>>
+    \* since the PBS-165 fix (upstream cb2e46c / aaa11e9) a new process
+    \* starts the next binlog when the last one has events, as MySQL does
+    \* after a restart, and continues it only when it holds just the magic
+    \* (before the fix it continued the last binlog in every case, behind
+    \* its ROTATE when the kill came between closing and creating)
     /\ LET st == stored IN
-         /\ needNew' = (st = <<>>)
+         /\ needNew' = (st = <<>> \/ st[Len(st)] # <<>>)
          /\ buf' = IF st # <<>> /\ st[Len(st)] = <<>> THEN <<FDE, PG>>
                    ELSE <<>>
          /\ nextId' = Max(UNION {Ends(st[i]) : i \in DOMAIN st}) + 1

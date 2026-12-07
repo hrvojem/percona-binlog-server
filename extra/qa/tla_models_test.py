@@ -21,9 +21,9 @@ Cases (one JSON line each, 'ok' and the TLC verdict):
 
   model/<name>   TLC on MC_<name>.tla. A model of the code as it is passes
                  when TLC finds no error; 'fs_gap', 'pull_exit',
-                 'pullpos_reset', 'listener_crash' and
-                 'listener_gtid_split' show known bugs (tickets 106, 102,
-                 25 (PBS-141), 107 and 89 (PBS-165)) and fail until fixed.
+                 'pullpos_reset' and 'listener_crash' show known bugs
+                 (tickets 106, 102, 25 (PBS-141) and 107) and fail until
+                 fixed.
   conform        every storage shape the storage models reach after a
                  crash (fs_consec, fs_gap, s3_consec) is rebuilt as a real
                  storage and 'binlog_server fetch' (to a closed port, so
@@ -62,7 +62,7 @@ MODELS = [
     ("listener_nocrash", None),
     ("listener_crash", "Invariant NoReaderError is violated"),
     ("listener_gtid_nosplit", None),
-    ("listener_gtid_split", "Invariant NothingAfterRotate is violated"),
+    ("listener_gtid_split", None),       # PBS-165 fixed (2026-12-07)
 ]
 # the models whose states feed the conformance check
 DUMP_MODELS = ["fs_consec", "fs_gap", "s3_consec"]

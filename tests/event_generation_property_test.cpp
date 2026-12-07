@@ -23,7 +23,7 @@
 // is checked over many inputs for the invariants a reader relies on:
 //
 // - generate_rotate_event: the event parses back as a ROTATE with the given
-//   server id; the artificial flag and the timestamp follow the parameters;
+//   server id; the artificial flag and the timestamp are the requested ones;
 //   the post header holds the magic offset; the body round-trips to the
 //   requested binlog name; and the footer is present exactly when the reader
 //   context expects one, with a correct CRC32.
@@ -37,6 +37,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -187,15 +188,18 @@ BOOST_AUTO_TEST_CASE(generate_rotate_event_round_trips) {
     const auto offset{tc.draw(gs::integers<std::uint32_t>(
         {.min_value = 0U, .max_value = 0xFFFFFFF0U}))};
     const auto server_id{tc.draw(gs::integers<std::uint32_t>())};
-    const bool current_timestamp{tc.draw(gs::booleans())};
+    // since upstream aaa11e9 the caller passes the event timestamp (zero for
+    // an artificial ROTATE)
+    const auto timestamp{tc.draw(gs::integers<std::uint32_t>())};
     const bool artificial{tc.draw(gs::booleans())};
     const auto binlog_name{draw_binlog_name(tc)};
     const auto position{tc.draw(gs::integers<std::uint64_t>())};
 
     events::event_storage buffer;
     const auto view{operations::generate_rotate_event(
-        buffer, *context, offset, current_timestamp, server_id, artificial,
-        binlog_name, position)};
+        buffer, *context, offset,
+        util::ctime_timestamp{static_cast<std::time_t>(timestamp)}, server_id,
+        artificial, binlog_name, position)};
 
     check_common(view, *context, code_type::rotate, server_id);
 
@@ -203,8 +207,8 @@ BOOST_AUTO_TEST_CASE(generate_rotate_event_round_trips) {
     require(header.get_flags().has_element(
                 events::common_header_flag_type::artificial) == artificial,
             "artificial flag does not match the parameter");
-    require((header.get_timestamp_raw() != 0U) == current_timestamp,
-            "timestamp does not follow the current_timestamp parameter");
+    require(header.get_timestamp_raw() == timestamp,
+            "the timestamp does not round-trip to the requested one");
 
     const events::generic_post_header<code_type::rotate> post_header{
         view.get_post_header_raw()};
@@ -231,8 +235,8 @@ BOOST_AUTO_TEST_CASE(generate_format_description_event_announces_checksums) {
     // enable_checksum_algorithm is true so the body announces crc32, as the
     // rewrite mode requires
     const auto view{operations::generate_format_description_event(
-        buffer, *context, offset, server_id, /*enable_checksum_algorithm=*/true,
-        artificial)};
+        buffer, *context, offset, util::ctime_timestamp{1700000000},
+        server_id, /*enable_checksum_algorithm=*/true, artificial)};
 
     check_common(view, *context, code_type::format_description, server_id);
     // note: for FORMAT_DESCRIPTION the 'artificial' parameter is only an
@@ -294,7 +298,8 @@ BOOST_AUTO_TEST_CASE(generate_previous_gtids_log_event_round_trips) {
 
     events::event_storage buffer;
     const auto view{operations::generate_previous_gtids_log_event(
-        buffer, *context, offset, server_id, gtids)};
+        buffer, *context, offset, util::ctime_timestamp{1700000000},
+        server_id, gtids)};
 
     check_common(view, *context, code_type::previous_gtids_log, server_id);
 

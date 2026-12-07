@@ -2777,8 +2777,8 @@ private:
     binsrv::events::event_storage buffer;
     operations::generate_format_description_event_ex(
         buffer, fde_server_version, binsrv::events::magic_binlog_offset,
-        fde_server_id, /*enable_checksum_algorithm=*/true,
-        /*artificial=*/false);
+        util::ctime_timestamp::now(), fde_server_id,
+        /*enable_checksum_algorithm=*/true, /*artificial=*/false);
     // as in the collector, the FORMAT_DESCRIPTION is not a transaction
     // boundary on its own: it is flushed together with the PREVIOUS_GTIDS_LOG
     store_event({std::cbegin(buffer), std::cend(buffer)},
@@ -4011,7 +4011,7 @@ write_crc32_binlog(binsrv::storage &writer,
   binsrv::events::event_storage fde;
   operations::generate_format_description_event_ex(
       fde, util::semantic_version{8U, 4U, 8U},
-      static_cast<std::uint32_t>(position), 1U,
+      static_cast<std::uint32_t>(position), util::ctime_timestamp::now(), 1U,
       /*enable_checksum_algorithm=*/true, /*artificial=*/false);
   written.emplace_back(std::cbegin(fde), std::cend(fde));
   position += std::size(fde);

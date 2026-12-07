@@ -118,6 +118,23 @@ S3_FAULTS = [(match, action) for match in ("binlog.0", ".json")
              for action in ("error500", "reset_before")]
 
 
+def complete_copy(binsrv, names: "list | None" = None) -> bool:
+    """Position mode: the stored binlogs equal the source's byte for byte.
+    GTID (rewrite) mode writes its own binlogs (since PBS-165 a new one per
+    start), so there the storage must hold every transaction once, in
+    order."""
+    if binsrv.gtid_mode:
+        try:
+            harness.FetchCrashMachine().check_complete_copy()
+            return True
+        except harness.Failure:
+            return False
+    return all((binsrv.storage / name).exists() and
+               (binsrv.storage / name).read_bytes() ==
+               harness.SERVER.binlog_as_sent(name)
+               for name in (names or binsrv.indexed_binlogs()[-1:]))
+
+
 def stored_state(binsrv, name: "str | None" = None) -> dict:
     if name is None:
         name = (binsrv.indexed_binlogs() or ["?"])[-1]
@@ -151,9 +168,17 @@ def prepare(machine):
 
 
 def judge(result: dict, code: int, before: dict, after: dict):
-    source_size = len(harness.SERVER.binlog_as_sent(before["binlog"]))
-    recorded = after["recorded_size"] == source_size and \
-        after["data_bytes"] == source_size
+    if harness.BINSRV.gtid_mode:
+        # rewrite mode writes its own binlogs (since PBS-165 a new one per
+        # start), so the stored names and sizes are not the source's: the
+        # storage is complete when it holds every transaction once, in order
+        source_size = None
+        recorded = after["recorded_size"] == after["data_bytes"] and \
+            complete_copy(harness.BINSRV)
+    else:
+        source_size = len(harness.SERVER.binlog_as_sent(before["binlog"]))
+        recorded = after["recorded_size"] == source_size and \
+            after["data_bytes"] == source_size
     result.update({"fetch_exit": code, "before": before, "after": after,
                    "source_bytes": source_size, "log": log_end(harness.BINSRV),
                    "reported": code != 0, "recorded": recorded,
@@ -177,8 +202,7 @@ def clean_fetch_after(result: dict):
     state = stored_state(binsrv)
     result["next_fetch_without_a_fault"] = {
         "exit": process.returncode,
-        "exact_copy": (binsrv.storage / state["binlog"]).read_bytes() ==
-        harness.SERVER.binlog_as_sent(state["binlog"])}
+        "exact_copy": complete_copy(binsrv, [state["binlog"]])}
 
 
 def disk_case(machine, target: str, op: str, errno: str, log: Path) -> dict:
@@ -417,9 +441,14 @@ def restore_source() -> None:
 def judge_run(result: dict, operation: str, code, before: dict, after: dict,
               injected: int) -> None:
     """'code' is the exit code of 'operation', None if it kept running."""
-    source_size = len(harness.SERVER.binlog_as_sent(before["binlog"]))
-    recorded = after["recorded_size"] == source_size and \
-        after["data_bytes"] == source_size
+    if harness.BINSRV.gtid_mode:
+        source_size = None
+        recorded = after["recorded_size"] == after["data_bytes"] and \
+            complete_copy(harness.BINSRV)
+    else:
+        source_size = len(harness.SERVER.binlog_as_sent(before["binlog"]))
+        recorded = after["recorded_size"] == source_size and \
+            after["data_bytes"] == source_size
     reported = code not in (0, None)
     result.update({
         f"{operation}_exit": code, "before": before, "after": after,
@@ -494,8 +523,12 @@ def data_case(lab, name: str, operation: str, fault: Fault, plan: list,
         else:
             process = start_binsrv(lab, "pull",
                                    environment=fault.environment())
-            # the checkpoint interval counts from the opening of the binlog
-            if not wait_for_log("storage: opened an existing", 1, 60,
+            # the checkpoint interval counts from the opening of the binlog;
+            # rewrite mode opens one only for the first transaction, so
+            # there the dump request is waited for
+            if not wait_for_log("blocking, starting from" if
+                                binsrv.gtid_mode else
+                                "storage: opened an existing", 1, 60,
                                 process):
                 raise harness.Failure("pull did not open the stored binlog\n"
                                       + binsrv.log_tail())
@@ -630,10 +663,7 @@ def purge_case(lab, name: str, fault: Fault) -> dict:
     outcome = {
         "exit": process.returncode, "index": index,
         "objects": sorted(path.name for path in binsrv.storage.iterdir()),
-        "exact_copy": all(
-            (binsrv.storage / name).exists() and
-            (binsrv.storage / name).read_bytes() ==
-            harness.SERVER.binlog_as_sent(name) for name in index)}
+        "exact_copy": complete_copy(binsrv, index)}
     result["next_fetch_without_a_fault"] = outcome
     if outcome["exit"] != 0 or not outcome["exact_copy"]:
         result["ok"] = False

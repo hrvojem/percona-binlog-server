@@ -33,6 +33,9 @@ each kill lands between two model steps, every run the same:
                    written yet
   flush_new        the second rename of binlog.000002.json.tmp: its first
                    events written and synced, its metadata not updated
+  clean_restart    no kill: pull is stopped with SIGTERM at the same moment
+                   as create_next would kill it; since PBS-165 that writes
+                   a STOP event and the next start opens a new binlog
 
 Then pull is started again and the load goes on through another rotation.
 Each case (<mode>/<point>) checks what the models check:
@@ -43,6 +46,9 @@ Each case (<mode>/<point>) checks what the models check:
   - no stored binlog has events after its closing ROTATE
   - a MySQL replica of pull (connected before the kill, reconnecting by
     itself) ends with the source's rows
+  - GTID mode: so does a second replica that follows pull by file and
+    position (SOURCE_AUTO_POSITION=0), the consumer ticket 89 (PBS-165)
+    leaves behind when transactions move
   - mysqlbinlog --read-from-remote-server --to-last-log reads every stored
     binlog through pull's listener
 
@@ -70,11 +76,14 @@ POINTS = {
     "index_new": ("binlog.index.tmp", "rename,renameat,renameat2", 2),
     "data_new": ("binlog.000002", "write,writev,pwrite64,pwritev,pwritev2", 2),
     "flush_new": ("binlog.000002.json.tmp", "rename,renameat,renameat2", 2),
+    "clean_restart": None,
 }
 ROTATE_EVENT = harness.ROTATE_EVENT
 
 
 def wrapper(work: Path, binary: Path, storage: Path, point: str) -> Path:
+    if POINTS[point] is None:
+        return binary
     name, calls, when = POINTS[point]
     script = work / f"pull-killed-at-{point}"
     script.write_text(
@@ -102,6 +111,19 @@ def events_after_rotate(storage: Path) -> list:
     return found
 
 
+def replica_state(server) -> str:
+    """Where a replica stands and why, when it lacks the source's rows."""
+    try:
+        return server.sql(
+            "SELECT c.SERVICE_STATE, c.LAST_ERROR_NUMBER, "
+            "c.LAST_ERROR_MESSAGE, a.LAST_ERROR_NUMBER, a.LAST_ERROR_MESSAGE "
+            "FROM performance_schema.replication_connection_status c, "
+            "performance_schema.replication_applier_status_by_coordinator a"
+        ).strip()[:300]
+    except RuntimeError as error:
+        return str(error)[:200]
+
+
 def load(source, rounds: int, rotate: bool):
     for i in range(rounds):
         source.sql("INSERT INTO qa.t (payload) VALUES (REPEAT('k', 300))")
@@ -121,11 +143,16 @@ def run_case(args, gtid_mode: bool, point: str) -> dict:
     harness.SERVER = source
     harness.BINSRV = binsrv = harness.BinlogServer(
         args.binsrv, work / "binsrv", args.port, gtid_mode)
+    by_position = harness.MySQLServer(
+        args.mysql_basedir, work / "by-position", args.port + 3, gtid_mode,
+        server_id=3) if gtid_mode else None
     pull_port = args.port + 2
     result = {"case": f"{mode}/{point}"}
     pull = None
     source.start()
     replica.start()
+    if by_position is not None:
+        by_position.start()
     try:
         source.reset()
         binsrv.reset()
@@ -143,8 +170,22 @@ def run_case(args, gtid_mode: bool, point: str) -> dict:
         start = ("SOURCE_AUTO_POSITION=1" if gtid_mode else
                  "SOURCE_LOG_FILE='binlog.000001', SOURCE_LOG_POS=4")
         replication.replicate_from_pull(replica, pull_port, gtid_mode, start)
+        if by_position is not None:
+            replication.replicate_from_pull(
+                by_position, pull_port, gtid_mode,
+                "SOURCE_AUTO_POSITION=0, SOURCE_LOG_FILE='binlog.000001', "
+                "SOURCE_LOG_POS=4")
         # drive the collector to the point
         deadline = time.monotonic() + 60
+        if POINTS[point] is None:
+            # as far as create_next: the first binlog closed by rotation
+            storage = Path(binsrv.storage)
+            while not (storage / "binlog.000002").exists() and \
+                    time.monotonic() < deadline:
+                load(source, 4, rotate=not gtid_mode)
+            time.sleep(1)
+            pull.terminate()
+            pull.wait(timeout=120)
         while pull.poll() is None and time.monotonic() < deadline:
             load(source, 4, rotate=not gtid_mode)
         result["killed"] = pull.poll() is not None
@@ -187,10 +228,18 @@ def run_case(args, gtid_mode: bool, point: str) -> dict:
             got = replication.checksum(replica)
         result["replica"] = {"source": expected, "replica": got}
         if got != expected:
-            problems.append("replica: " + replica.sql(
-                "SELECT SERVICE_STATE, LAST_ERROR_NUMBER, LAST_ERROR_MESSAGE "
-                "FROM performance_schema.replication_connection_status"
-            ).strip()[:200])
+            problems.append("replica: " + replica_state(replica))
+        if by_position is not None:
+            got = replication.checksum(by_position)
+            deadline = time.monotonic() + 60
+            while got != expected and time.monotonic() < deadline:
+                time.sleep(2)
+                got = replication.checksum(by_position)
+            result["replica_by_position"] = {"source": expected,
+                                             "replica": got}
+            if got != expected:
+                problems.append("replica by position: " +
+                                replica_state(by_position))
         first = sorted(p.name for p in Path(binsrv.storage).glob(
             "binlog.0*") if p.suffix != ".json")[0]
         run = subprocess.run(
@@ -217,6 +266,8 @@ def run_case(args, gtid_mode: bool, point: str) -> dict:
         if pull is not None and pull.poll() is None:
             pull.terminate()
         replica.stop()
+        if by_position is not None:
+            by_position.stop()
         source.stop()
         if not args.keep:
             shutil.rmtree(work, ignore_errors=True)

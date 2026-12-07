@@ -208,6 +208,14 @@ def rewritten(copy, storage, encrypted):
             print(f"same  {span}: written again with the same bytes")
             continue
         differ = sum(1 for a, b in zip(tail_before, tail_after) if a != b)
+        if differ == 0:
+            # truncated and not written again past len(tail_after) (since
+            # PBS-165 a start continues in a new binlog): no offset carries
+            # two plaintexts
+            print(f"ok    {span}: {len(tail_after)} of {len(tail_before)} "
+                  "bytes written again, all the same; the rest not written "
+                  "again")
+            continue
         same_record = meta.get("encryption") == after_meta.get("encryption")
         if encrypted and same_record and meta.get("encryption"):
             bad += 1

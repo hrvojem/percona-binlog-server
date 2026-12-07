@@ -46,4 +46,6 @@ Since the 2026-11-24 Shadow tests: `extra/qa/shadow_test.py`, case `stop` (Wedne
 
 - `extra/qa/pull_load_test.py`, case `shutdown`: SIGTERM to `pull` with 30 `mysqlbinlog` clients and two replicas connected, after the workload. `pull` exits 0, but after 14.6 s (ASan build; the rest of the 60 s `read_timeout`), and the clients' connections close only then. The storage is consistent: a `fetch` afterwards resumes to exact copies. The other cases of the harness pass: 30 readers copy 316 binlogs exactly, a reader frozen for 30 s does not hold up the others and catches up, and both replicas match the source.
 
+**Update (2026-12-07):** still present on the merge of `7bf911f`, and it now costs more. Since PBS-165 every start opens a new binlog, so a supervisor that restarts `pull` often pays this delay on every restart. In `restart_churn_test` (300 restarts, source idle at each stop), with `read_timeout` 60, every SIGTERM stop took 63 s and every SIGKILL restart 3 s. With `read_timeout` 5, the SIGTERM stops took a median of 4.8 s and at most 9.3 s.
+
 @verified Verified on Linux (Ubuntu 24.04, GCC 14, debug and ASan builds) against MySQL 8.4.8, on `pbt-init` @ `1b359d7` (upstream main @ `e73a817`): 52.3 s with the source idle, immediate with it busy.

@@ -6,8 +6,9 @@ type: Bug
 component_line: security · binsrv (storage encryption)
 jira: PBS-104
 jira_overview: PBS-104
-status: open
-status_text: Open
+status: partly
+status_text: Partly fixed (PBS-132, PBS-165)
+article_status: Open; the rewrite-mode paths closed by the merge of `7bf911f` (PBS-132, PBS-165)
 priority: Medium
 component: binsrv/storage (storage_core encryption)
 related: PBS-74, PBS-83
@@ -64,5 +65,16 @@ Do not re-encrypt at offsets that have already been written with the same key an
 Since the 2026-11-25 Shadow tests: `extra/qa/shadow_test.py`, kill set `enc_pbs_kill` (Sundays in the nightly, GTID mode, 4 kill points a night picked by the seed), a known failure of this ticket. `extra/qa/shadow/check_binlog_timestamps.py --rewritten` does the comparison.
 
 - `tests/storage_property_test.cpp`: `StorageNeverReusesKeystreamAfterCrashRecovery` uses the backend fault injection to crash after a data write, recovers, writes different data, and checks every offset written twice. It fails on its first runs, shrinking to one 19-byte transaction, a crash right after its data write, recovery truncating 19 bytes, and a different 19-byte write: 14 of the 14 differing bytes reuse the keystream. A false positive would need every differing byte to match by chance.
+
+### Update (2026-12-07): the rewrite-mode paths no longer reproduce
+
+The merge of `7bf911f` closes both ways rewrite mode reached this:
+
+- PBS-132: the generated events take their time from the replicated events, not PBS's clock, so data written again is the same bytes.
+- PBS-165: after a kill, the unrecorded tail is truncated, and the next start continues in a new binlog instead of at the same offsets.
+
+Re-checked under Shadow on the merged debug build in GTID mode with an encrypted storage, `enc_pbs_kill_checkpoint` and `enc_pbs_kill` at every kill offset from −20 to +40 µs (122 cases), plus seeds 341, 7 and 99: no offset carries two plaintexts. Before the merge every checkpoint offset and the −4 to −14 µs window of the rotation kill failed. The harness check `shadow/check_binlog_timestamps.py --rewritten` needed one fix: a tail that was truncated and not written again is not reuse.
+
+Still open: the encryption design still reuses the keystream whenever different data is written at an offset that already held encrypted bytes. That can happen without rewrite mode, for example in position mode after a source crash that loses binlog data it had already sent (`sync_binlog` ≠ 1). The suggested fix (a new encryption record or nonce per write session) still applies.
 
 @verified Verified on Linux (Ubuntu 24.04, GCC 14, debug build) with the property test, on `pbt-init` @ `e4761af`. Code traced on upstream main @ `f7b6fef`; not checked against an S3 storage or with rewrite mode end to end. Since `eb0194d`: `extra/qa/rewrite_attack_test.py`, cases `crash_file_block`, `crash_rotate_block` and `crash_random_kills`, known failures of this ticket.

@@ -7,8 +7,8 @@ component_line: data loss · binsrv (storage), operations (collector_context)
 jira: PBS-143
 jira_overview: PBS-143
 status: partly
-status_text: Partly fixed (PBS-150)
-article_status: Open; partly fixed upstream in `0e45db5` (PBS-150): `fetch` reports the error, `pull` on a signal does not
+status_text: Partly fixed (PBS-150, PBS-165)
+article_status: Open; partly fixed upstream in `0e45db5` (PBS-150, `fetch`) and by the PBS-165 merge `7bf911f` (`pull` on a signal, file storage); S3 not re-checked
 priority: High
 component: binsrv (storage), operations (collector_context)
 related: PBS-83, PBS-126
@@ -66,5 +66,9 @@ The status stays open until `pull` also flushes explicitly on a signal; the firs
 ### Tests
 
 `extra/qa/metadata_tamper_test.py` (added in `732410b`; Tuesdays in the nightly), cases `cipher_cbc`, `cipher_ecb`, `cipher_gcm`, `cipher_weaker`, `cipher_unknown`, `data_iv_shortened`, `file_key_shortened`, `key_iv_shortened`, `key_iv_removed`, `key_tag_added`, `kek_id_other_existing_gcm`, `gcm_file_key_changed`, `gcm_key_tag_changed`, `gcm_key_tag_shortened`, `gcm_key_tag_removed` and `gcm_key_iv_changed`, listed in `extra/qa/nightly/qa_known_failures.txt`. Each fails its check that, after a `fetch` that exits 0, `pull` serves an exact copy of the source's binlog. Since `299fec4`: `extra/qa/final_flush_test.py` (Saturdays in the nightly), 12 disk cases with the `fsfault` library, known failures of this ticket; its 4 S3 cases need `--s3-fault-proxy` and are not run by the nightly. Since `eb0194d`: `extra/qa/final_flush_test.py` has 44 cases on file storage (23 fail) and 33 with `--s3-fault-proxy` (15 fail): `pull_sigterm/*`, `pull_sigint/*`, `checkpoint/*/final_flush/*`, `partial/fetch/final_flush/write_2` and `s3_buffer/write/on_s3` are known failures of this ticket.
+
+### Update (2026-12-07): fixed for `pull` on file storage by the PBS-165 merge
+
+On the merge of `7bf911f`, `pull` stopped by SIGTERM or SIGINT now exits 1 and logs `cannot write data to the underlying stream file` when its final flush fails. Re-checked on the merged debug build with MySQL 8.4.8 in `final_flush_test`, position and GTID mode: `pull_sigterm/data`, `pull_sigterm/metadata`, `pull_sigint/data` and `checkpoint/pull/{size,interval}/final_flush/data` all give REPORTED, and the next `pull` without a fault stores everything. The change most likely comes from the new `collector_context::finalize()`, which writes a STOP event and lets the flush error propagate. The S3 variants (`/on_s3`) were not re-run and stay known failures. GTID mode of `final_flush_test` needed the harness to judge rewrite-mode storages by GTIDs; it joins the nightly on Thursdays.
 
 @verified Verified on Linux (Ubuntu 24.04, GCC 14, the nightly's debug build of 2026-11-15, `pbt-init` @ `732410b`, upstream main @ `2b18690`) with MySQL 8.4.8, 2026-11-16, in position mode on file storage; the same results in GTID mode, on S3 (Versity S3 Gateway) and with the ASan build. The update's disk and S3 faults verified with `final_flush_test.py` on the same build (`pbt-init` @ `299fec4`), position mode, file storage and Versity S3 Gateway behind `s3_fault_proxy.py`. `pull` stopping on a signal, the flush at exit with checkpoints and the single failing write verified on `eb0194d` with the same build (the third-pass update).

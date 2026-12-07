@@ -6,8 +6,9 @@ type: Bug
 component_line: wrong result · operations (event_generation_helpers)
 jira: PBS-151
 jira_overview: PBS-151, tracked as PBS-132
-status: open
-status_text: Open
+status: fixed
+status_text: Fixed upstream (PBS-132)
+article_status: Fixed upstream in `2b818b5` (PBS-132, #245), merged into `pbt-init` as `7bf911f`
 priority: Medium
 component: operations (event_generation_helpers, collector_context)
 related: PBS-104 (the same clock stamps), PBS-77
@@ -51,5 +52,7 @@ Time-based tools give the same result on a rewritten storage as on the source's 
 Since `77aa813`: `extra/qa/damaged_binlog_consumers_test.py` (Sundays in the nightly, gtid), cells `S6_large_transaction/C2_replay_stop_datetime` and `S6_gtid_intervals/C2_replay_stop_datetime`, known failures of this ticket; the same cell of the rewrite control state depends on timing. Since `dedc322`: `extra/qa/clock_test.py --mode gtid`, cases `skew/*`, `tz/zones`, `future/y2100` and `future/y2106`, known failures of this ticket.
 
 **Update (2026-12-04, Jira):** PBS-151 was closed as a duplicate of PBS-132 ("Incorrect max_timestamps are written for binary logs in rewrite"), which is open.
+
+**Update (2026-12-07): fixed upstream** by `2b818b5` (PBS-132, #245), merged into `pbt-init` as `7bf911f`. The generated FORMAT_DESCRIPTION and PREVIOUS_GTIDS_LOG now take the time of the first event of the transaction that opens the binlog, and the closing ROTATE and the STOP the time of the binlog's last event. Re-checked on the merged debug build with MySQL 8.4.8 in GTID mode: every `C2_replay_stop_datetime` cell of `damaged_binlog_consumers_test` (12 states), `clock_test` `skew/*`, `tz/zones`, `future/y2100` and `future/y2106`, and `purge_search_tamper_test gtid/clean_metadata` (plain and encrypted storage) pass. Their known-failure entries were removed. `clean_metadata` needed one harness change: since PBS-165 the last binlog ends with PBS's STOP event, 23 bytes the source's binlog does not have.
 
 @verified Verified on Linux (Ubuntu 24.04, the nightly's debug build of 2026-11-15; harnesses of `pbt-init` @ `77aa813`) with MySQL 8.4.8, 2026-11-16. GTID mode with rewrite, file storage; the event times read from the stored binlogs with `mysqlbinlog`. Why `mysqlbinlog` stops there is from its documented behaviour, not from its code.

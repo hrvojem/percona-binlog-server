@@ -330,7 +330,9 @@ def case_forged_row(args, source, replica, patch_checksum: bool) -> dict:
     plain = source.binlog_as_sent(binlog)
     stored_path = binsrv.storage / binlog
     stored = bytearray(stored_path.read_bytes())
-    if OLD_VALUE in bytes(stored) or len(stored) != len(plain):
+    # rewrite mode ends the binlog with its own STOP event (19-byte header
+    # and a checksum) since PBS-165; the events before it are the source's
+    if OLD_VALUE in bytes(stored) or len(stored) - len(plain) not in (0, 23):
         raise harness.Failure(f"{binlog} is not stored encrypted with the "
                               "source's size, so the case cannot run")
     # where the row's value lies

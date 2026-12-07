@@ -1239,6 +1239,11 @@ def case_clean_metadata(box: Box) -> dict:
         for member, value in expected.items():
             stored = entry.get(member)
             row[member] = stored
+            if member == "size" and GTID_MODE and \
+                    binlog is TRUTH.binlogs[-1] and stored == value + 23:
+                # rewrite mode closes the last binlog with its own STOP
+                # event (19-byte header and a checksum) since PBS-165
+                continue
             if isinstance(value, set):
                 # compared through the searches' own notion of the set:
                 # here only its text for the usual single-interval shape

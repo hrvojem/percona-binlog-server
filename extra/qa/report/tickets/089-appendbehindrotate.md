@@ -6,8 +6,9 @@ type: Bug
 component_line: data integrity · operations (collector_context), binsrv (storage_core)
 jira: PBS-165
 jira_overview: PBS-165
-status: open
-status_text: In progress (Jira)
+status: partly
+status_text: Partly fixed (PBS-165 parts 1–2)
+article_status: Open; partly fixed upstream in `cb2e46c` and `aaa11e9` (PBS-165 parts 1–2), merged as `7bf911f`
 priority: Medium
 component: operations (collector_context), binsrv (storage_core)
 related: PBS-81, PBS-144, PBS-80
@@ -43,5 +44,14 @@ A binlog that ends with a ROTATE is never appended to; the collector starts the 
 ### Tests
 
 Since `0442214`: `extra/qa/stuck_storage_recovery_test.py` (Fridays in the nightly, gtid; 147 lines, 45 fail): the states `interrupted_rotation`, `tail_deleted`, `tail_deleted_index_too`, `short_tail` and `healthy` with the repairs that delete or re-list the last binlog are known failures of this ticket. The random-kill run was a scratch script, not part of the test.
+
+### Update (2026-12-07): partly fixed by PBS-165 parts 1–2
+
+Upstream `cb2e46c` and `aaa11e9`, merged into `pbt-init` as `7bf911f`, change what a start does in rewrite mode: if the last binlog holds events, the run opens a new binlog; if it holds only the magic (an interrupted rotation), the run continues it; a clean stop writes a STOP event. Nothing is appended behind a ROTATE any more. Re-checked on the merged debug build with MySQL 8.4.8:
+
+- `kill_point_test --mode gtid`: all five kill points pass (before: `create_next` and two more failed). The TLA+ model `PbsListenerGtid` (`listener_gtid_split`) passes with the new start rule.
+- `stuck_storage_recovery_test gtid/interrupted_rotation` and its repairs R1, R3, R4, R4+R3 and R5-before pass.
+
+Still open: where a transaction is stored depends on how many times `fetch` started. A repair that fetches again therefore stores transactions at other positions than before. This affects truncating the tail (R3), deleting it (R2), replacing it with a stub (R9), and fetching into a new storage (R7). With the fix this happens in more states than before: `healthy`, `short_tail`, `gtid_claims_extended`, `gtid_size_lowered`, `source_reset_longer`, `tail_deleted` and `tail_deleted_index_too`, 20 cells that passed before the merge. A replica that followed `pull` by file and position, `binlog.000006:2081`, is pointed past the end of the shortened binlog. It reports no error and stays at 96 of 112 rows. GTID consumers and `mysqlbinlog` are not affected. The answer for that replica is still PBS-112 (error 1236 for a position that is not an event boundary).
 
 @verified Verified on Linux (Ubuntu 24.04, GCC 14, debug builds: the nightly's of 2026-11-15 and the merge of upstream `4717df9`; harnesses of `pbt-init` @ `0442214`) with MySQL 8.4.8, 2026-11-17. File storage, both builds with identical results (9 of 40 kills on the older build). The cause of the silent stall inside `pull` for a position that is no longer an event boundary was not analysed. S3 storage was not run.

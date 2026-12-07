@@ -956,3 +956,217 @@ BOOST_AUTO_TEST_CASE(RewriterMaterializedFormatDescriptionKeepsItsFooter) {
                 std::to_string(std::size(buffer)) + " bytes)");
   });
 }
+
+// ---------------------------------------------------------------------------
+// the logical clock translator against a reference (PBS-180)
+// ---------------------------------------------------------------------------
+
+// The contract of transaction_dependency_translator, written down
+// independently of its implementation:
+// - local sequence_numbers count from 1 in every local binlog, and go on
+//   from the last written one after a reconnect (continue_from());
+// - within one remote binlog and one local binlog, the "segment" is the
+//   longest run of the last mapped transactions whose remote
+//   sequence_numbers are consecutive; a last_committed that points into the
+//   segment is translated exactly (to the local sequence_number of the last
+//   segment transaction it covers), one that points before it becomes the
+//   local transaction preceding the segment (the safe, conservative
+//   answer), and with no segment at all the transaction depends on the
+//   local one before it;
+// - remote sequence_numbers must increase within a remote binlog (also
+//   across a local rotation), and last_committed must be below
+//   sequence_number; map() refuses anything else and changes nothing.
+// RewriterRenumbersTransactionsSafely checks that the translation never
+// claims independence the source did not have; this checks that it does not
+// lose the parallelism it did have either (mutation testing found that no
+// test told an exact translation from an over-cautious one).
+class reference_translator {
+public:
+  void continue_from(seq_no_t last_local_seq_no) {
+    next_local_ = last_local_seq_no + 1U;
+    segment_.clear();
+    minimum_remote_ = 0U;
+  }
+  void start_remote_binlog() {
+    segment_.clear();
+    minimum_remote_ = 0U;
+  }
+  void start_local_binlog() {
+    next_local_ = 1U;
+    segment_.clear();
+  }
+  [[nodiscard]] std::optional<events::transaction_dependency_pair>
+  map(const events::transaction_dependency_pair &remote) {
+    if (remote.dependency >= remote.seq_no ||
+        remote.seq_no < minimum_remote_) {
+      return std::nullopt;
+    }
+    events::transaction_dependency_pair local{.seq_no = next_local_,
+                                              .dependency = next_local_ - 1U};
+    if (!segment_.empty()) {
+      const auto &first{segment_.front()};
+      if (remote.dependency >= first.remote) {
+        // the last segment transaction the dependency covers
+        auto covered{first.local};
+        for (const auto &entry : segment_) {
+          if (entry.remote <= remote.dependency) {
+            covered = entry.local;
+          }
+        }
+        local.dependency = covered;
+      } else {
+        local.dependency = first.local - 1U;
+      }
+    }
+    if (segment_.empty() || segment_.back().remote + 1U != remote.seq_no) {
+      segment_.clear();
+    }
+    segment_.push_back({.remote = remote.seq_no, .local = local.seq_no});
+    ++next_local_;
+    minimum_remote_ = remote.seq_no + 1U;
+    return local;
+  }
+  [[nodiscard]] seq_no_t last_local() const { return next_local_ - 1U; }
+
+private:
+  struct mapped_pair {
+    seq_no_t remote;
+    seq_no_t local;
+  };
+  std::vector<mapped_pair> segment_;
+  seq_no_t next_local_{1U};
+  seq_no_t minimum_remote_{0U};
+};
+
+BOOST_AUTO_TEST_CASE(TranslatorMapsLogicalClockAsItsContractSays) {
+  run_property([](hegel::TestCase &tc) {
+    events::transaction_dependency_translator translator;
+    reference_translator reference;
+    const auto first_local{tc.draw(
+        "first_local", gs::integers<seq_no_t>({.min_value = 0U,
+                                               .max_value = 5U}))};
+    translator.continue_from(first_local);
+    reference.continue_from(first_local);
+    seq_no_t last_remote{0U};
+    const auto steps{tc.draw(
+        "steps", gs::integers<std::size_t>({.min_value = 1U,
+                                            .max_value = 40U}))};
+    for (std::size_t step{0U}; step < steps; ++step) {
+      const auto label{"step " + std::to_string(step + 1U) + ": "};
+      const auto kind{tc.draw(
+          "kind", gs::integers<int>({.min_value = 0, .max_value = 99}))};
+      if (kind < 6) {
+        translator.start_remote_binlog();
+        reference.start_remote_binlog();
+        last_remote = 0U;
+        continue;
+      }
+      if (kind < 12) {
+        translator.start_local_binlog();
+        reference.start_local_binlog();
+        continue;
+      }
+      if (kind < 16) {
+        // a reconnect after up to 2 incomplete transactions were discarded
+        const auto last{translator.get_last_local_seq_no()};
+        const auto discarded{tc.draw(
+            "discarded", gs::integers<seq_no_t>(
+                             {.min_value = 0U,
+                              .max_value = std::min<seq_no_t>(2U, last)}))};
+        translator.continue_from(last - discarded);
+        reference.continue_from(last - discarded);
+        last_remote = 0U;
+        continue;
+      }
+      // a transaction: the next remote sequence_number or a gap of up to 4
+      // (now and then one that does not increase), and a last_committed
+      // below it (now and then one that is not)
+      const auto gap{tc.draw(
+          "gap", gs::integers<seq_no_t>({.min_value = 0U,
+                                         .max_value = 5U}))};
+      const seq_no_t seq_no{gap == 5U ? (last_remote == 0U ? 1U : last_remote)
+                                      : last_remote + 1U + gap};
+      const auto invalid_dependency{tc.draw(
+          "invalid_dependency",
+          gs::integers<int>({.min_value = 0, .max_value = 19}))};
+      const seq_no_t dependency{
+          invalid_dependency == 0
+              ? seq_no
+              : tc.draw("dependency",
+                        gs::integers<seq_no_t>({.min_value = 0U,
+                                                .max_value = seq_no - 1U}))};
+      const events::transaction_dependency_pair remote{
+          .seq_no = seq_no, .dependency = dependency};
+      const auto expected{reference.map(remote)};
+      std::optional<events::transaction_dependency_pair> actual;
+      try {
+        actual = translator.map(remote);
+      } catch (const std::logic_error &) {
+        actual.reset();
+      }
+      const auto describe{[](const auto &value) {
+        return value.has_value()
+                   ? "(" + std::to_string(value->seq_no) + ", " +
+                         std::to_string(value->dependency) + ")"
+                   : std::string{"refused"};
+      }};
+      require(actual == expected,
+              label + "remote (" + std::to_string(seq_no) + ", " +
+                  std::to_string(dependency) + ") mapped to " +
+                  describe(actual) + ", the contract says " +
+                  describe(expected));
+      if (expected.has_value()) {
+        last_remote = seq_no;
+      }
+      require(translator.get_last_local_seq_no() == reference.last_local(),
+              label + "the last local sequence_number is " +
+                  std::to_string(translator.get_last_local_seq_no()) +
+                  ", the contract says " +
+                  std::to_string(reference.last_local()));
+    }
+  });
+}
+
+// a GTID event from a source without checksums gets the footer and an event
+// size that counts it (mutation testing: no test rewrote such an event)
+BOOST_AUTO_TEST_CASE(RewriterGtidEventWithoutChecksumGetsItsSize) {
+  run_property([](hegel::TestCase &tc) {
+    const auto transactions{tc.draw("transactions", source_transactions())};
+    if (transactions.empty()) {
+      return;
+    }
+    auto transaction{transactions.front()};
+    transaction.tagged = tc.draw("tagged", gs::booleans());
+    auto source{make_gtid_event(transaction)};
+    source.resize(std::size(source) - footer_size);
+    util::byte_span size_field{
+        std::next(std::data(source),
+                  static_cast<std::ptrdiff_t>(header::event_size_offset)),
+        sizeof(std::uint32_t)};
+    util::insert_fixed_int_to_byte_span(
+        size_field, static_cast<std::uint32_t>(std::size(source)));
+    const auto source_context{make_context(false)};
+    const events::event_view source_v{*source_context,
+                                      util::const_byte_span{source}};
+
+    events::transaction_dependency_translator translator;
+    translator.continue_from(0U);
+    events::event_storage buffer;
+    [[maybe_unused]] const events::event_view rewritten_v{
+        events::rewriter::rewrite(translator, source_v, buffer, magic_size)};
+    require(std::size(buffer) == std::size(source) + footer_size,
+            "the rewritten event has " + std::to_string(std::size(buffer)) +
+                " bytes, expected " +
+                std::to_string(std::size(source) + footer_size));
+    // parsing it back as an event with a checksum checks its size field and
+    // its CRC
+    const auto result_context{make_context(true)};
+    const events::event_view parsed_v{*result_context,
+                                      util::const_byte_span{buffer}};
+    require(parsed_v.get_total_size() == std::size(buffer),
+            "the event size field (" +
+                std::to_string(parsed_v.get_total_size()) +
+                ") does not count the added footer (" +
+                std::to_string(std::size(buffer)) + " bytes)");
+  });
+}

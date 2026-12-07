@@ -9,5 +9,9 @@
 # is rejected by the overflow check that follows. Reached through
 # util::ctime_timestamp (boost::posix_time::from_iso_extended_string parsing
 # the date with lexical_cast<unsigned short>), found by decoders_fuzzer.
+# Reduced with shrinkray (2026-12-07) to 7 bytes, 04 00 30 30 30 30 30: the
+# timestamp case and the text "00000", i.e.
+# boost::posix_time::from_iso_extended_string("00000") overflows
+# (34464 * 65488 in int) before the range check rejects the year.
 [undefined]
 fun:*lcast_ret_unsigned*main_convert_iteration*

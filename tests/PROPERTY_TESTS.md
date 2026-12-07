@@ -255,6 +255,27 @@ behaviour (`EventBinlogNameSequenceNumberLimit` in `event_test`,
 fix of PBT-015. The end-to-end side of these findings is in the harnesses
 (`extra/qa/README.md`).
 
+### Cases added for mutants Mull found surviving
+
+The Mull run of 2026-12-06 found six mutants that no test killed, all in
+code PBS-180 added: five in `transaction_dependency_translator.cpp` (lines
+70, 71 and 75) and one in `rewriter.cpp:164`.
+
+`RewriterRenumbersTransactionsSafely` checks only that the renumbered
+`last_committed` never claims an independence the source did not have. A
+translator that always answered "depends on the previous transaction"
+would pass it, so mutants that make the mapping more cautious, or that
+end the segment at the wrong place, went unnoticed. Two cases were added to
+`rewriter_property_test`:
+
+| Case | What it checks |
+| --- | --- |
+| `TranslatorMapsLogicalClockAsItsContractSays` | Every `map()` must agree with a brute-force reference written from the class's documented contract, not from its code. The test draws random operations: transactions with consecutive and gapped source numbering, invalid ones that must be refused, `start_remote_binlog`, `start_local_binlog`, and `continue_from` after discarded transactions. Exactness is what kills the five translator mutants. |
+| `RewriterGtidEventWithoutChecksumGetsItsSize` | A GTID event from a source without checksums gets the footer, and its event size counts the footer. This kills the `rewriter.cpp` mutant. |
+
+Each of the six mutants was applied by hand and rebuilt. The new cases kill
+all six; the old safety case kills none.
+
 Each test file opens with a comment block describing its properties in detail;
 start there when changing or extending one.
 

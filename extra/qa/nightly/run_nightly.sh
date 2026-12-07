@@ -806,6 +806,7 @@ if want qa || want rotation; then
         [ "$harness" = shadow_test ] ||
         [ "$harness" = group_replication_test ] ||
         [ "$harness" = pull_replica_test_mts ] ||
+        [ "$harness" = source_change_test_gtid_mode ] ||
         [ "$harness" = tla_models_test ] ||
         [ "$harness" = backup_restore_test ] ||
         [ "$harness" = kill_point_test ]; then

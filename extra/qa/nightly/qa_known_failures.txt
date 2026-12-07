@@ -503,7 +503,10 @@ listener_differential_test gtid/binlog_dump_gtid_sets  Tomislav PBT-037: GTID se
 listener_differential_test position/binlog_dump_gtid_sets/source-gtid  PBS-102 (won't do): a position-mode PBS refuses GTID auto-positioning (ER 1236 where MySQL streams)
 listener_differential_test position/replica_conversation/source-gtid  PBS-102 (won't do): a position-mode PBS of a GTID source reports GTID_MODE OFF and refuses the replica's GTID dump
 source_change_test gtid/gtid_mode*  ticket 102: pull exits on the source's ER 1236 whenever it (re)connects while gtid_mode is not ON, so the replica of pull ends short
-group_replication_test position/*  PBS-102 (won't do): the replica's I/O thread refuses a position-mode PBS that reports GTID_MODE = OFF (Group Replication members need GTIDs)
+group_replication_test position/bootstrap  PBS-102 (won't do): the replica's I/O thread refuses a position-mode PBS that reports GTID_MODE = OFF (Group Replication members need GTIDs)
+group_replication_test position/member_join  PBS-102 (won't do): the replica's I/O thread refuses a position-mode PBS that reports GTID_MODE = OFF (Group Replication members need GTIDs)
+group_replication_test position/multi_primary  PBS-102 (won't do): the replica's I/O thread refuses a position-mode PBS that reports GTID_MODE = OFF (Group Replication members need GTIDs)
+group_replication_test position/storage  PBS-102 (won't do): the replica's I/O thread refuses a position-mode PBS that reports GTID_MODE = OFF (Group Replication members need GTIDs)
 tla_models_test tla/model/fs_gap  ticket 106: an interrupted creation of a binlog whose sequence number is not the next one is not recovered
 tla_models_test tla/model/pull_exit  ticket 102: pull exits on dump errors a later reconnect would get past
 tla_models_test tla/model/pullpos_reset  PBS-141: after RESET BINARY LOGS the source's new binlog.000001 is appended to the stored one
@@ -513,3 +516,5 @@ reader_after_source_crash_test position/*  ticket 107: no client of pull reads p
 kill_point_test gtid/create_next  PBS-165: pull killed after closing a binlog and before creating the next one restarts in the closed binlog and appends behind its ROTATE
 kill_point_test gtid/meta_new  PBS-165: killed after creating the next binlog's data file, before its metadata: recovery removes it and the restart appends behind the previous binlog's ROTATE
 kill_point_test gtid/index_new  PBS-165: killed before the index lists the next binlog: recovery removes it and the restart appends behind the previous binlog's ROTATE
+shadow_test gtid/enc_pbs_kill_checkpoint/*  ticket 32 (PBS-104): pull killed at a checkpoint of an encrypted rewrite-mode storage: after the restart 5 bytes at the same offsets are written again under the same encryption record (AES-CTR keystream reused); which offsets hit depends on the night's seed
+shadow_test */soak_s3  PBS-167 (likely): the soak's last transaction is not in the storage when the run ends (the same symptom as */quiet); on 2026-12-06 the run also hit Shadow's time limit

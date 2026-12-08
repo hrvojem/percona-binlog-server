@@ -485,9 +485,6 @@ config_contract_test */replication.rewrite.base_file_name/empty_string  Tomislav
 config_contract_test */replication.rewrite.base_file_name/slash  Tomislav PBT-029: a '/'-containing rewrite.base_file_name is accepted at load
 config_contract_test */replication.rewrite.base_file_name/dot_dot  Tomislav PBT-029: rewrite.base_file_name '..' is accepted at load
 config_contract_test */replication_source.server_uuid/upper_case  Tomislav PBT-036: an upper-case replication_source.server_uuid is accepted though the README requires the lowercase canonical form
-config_contract_test */sample/readme_config  ticket 52 (PBS-160): the README keyring sample's 'beta' key has 31 bytes for AES-256-GCM, so the README sample config is rejected ('key data length mismatch')
-config_contract_test */sample/readme_keyring  ticket 52 (PBS-160): the README keyring sample is rejected ('key data length mismatch in keyring record beta')
-config_contract_test */sample/repo_main_config  ticket 52 (PBS-160): main_config.json with keyring_data.json is rejected (the same 31-byte 'beta' key)
 config_contract_test */readme/options_match_table  README doc error (NEW): README.md:602 documents '<connection.tls.ca>', the option is 'connection.tls.ciphersuites' (no bullet for it)
 config_contract_test */readme/sample_keys_documented  README doc error (NEW): the sample's 'connection.tls.ciphersuites' has no bullet (README.md:602 calls it 'connection.tls.ca')
 config_contract_test */readme/unit_multipliers  README doc error (NEW): README.md:656 says 'G' means 2^30 but the example is '42 * 2^20' bytes

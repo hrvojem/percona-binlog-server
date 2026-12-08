@@ -6,8 +6,9 @@ type: Bug
 component_line: sample files (keyring_data.json)
 jira: PBS-160
 jira_overview: PBS-160
-status: open
-status_text: Open
+status: fixed
+status_text: Fixed upstream (PBS-160)
+article_status: Fixed upstream in `488d41c` (PBS-160, #246), merged into `pbt-init` as `626c7ad`
 priority: Low
 component: keyring_data.json (repository root), binsrv (keyring_record)
 reached: A `keyring` section pointing at the repository's sample keyring (every mode, every version since PBS-39)
@@ -43,5 +44,7 @@ The sample keyring loads. A record with a key of the wrong size is reported with
 ### Tests
 
 `extra/qa/upgrade_test.py` and `extra/qa/pull_variety_test.py` write a keyring with only `alpha` for their encrypted cases because of this.
+
+**Update (2026-12-08): fixed upstream** by `488d41c` (PBS-160, #246), merged into `pbt-init` as `626c7ad`. The `beta` record in `keyring_data.json` and in the README sample now has a 32-byte key. The validation error now names both sizes ("31 bytes, AES-256-GCM needs 32"). A keyring with one invalid record is still rejected as a whole, which is now documented. Re-checked on the merged debug build: `config_contract_test` `sample/readme_config`, `sample/readme_keyring`, `sample/repo_main_config` and `sample/readme_config_good_keyring` pass, and their known-failure entries were removed.
 
 @verified Verified on Linux (Ubuntu 24.04, GCC 14) with the current debug build (`pbt-init` @ `c0d57f9`, upstream main @ `2d7dc80`) and with `pbs-0.4.1`.

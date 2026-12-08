@@ -43,6 +43,8 @@ A keyring whose key for an id is not the one the storage was written with is ref
 
 KEK rotation works as an operator would expect: the open binlog stays under the old KEK, new binlogs use the new one, nothing is re-wrapped, and a cipher change behaves the same. With the old KEK removed, every command refuses the whole storage until the binlogs under it are purged (with the old KEK still present), and the message names neither the KEK nor a binlog. The keyring and the configuration are read once, at start. 93 malformed keyrings end in clean exits without key bytes in any message; 74 are refused (accepted and worth knowing: of two JSON members with the same name the last wins, an all-zero key, and `DES-EDE3-CBC` or `SM4-CTR` as KEK ciphers). Over 200 binlogs per KEK no file key, data IV or wrap IV repeats. No secret was found in the environment, command line, trace log or telemetry; in the memory of a running `pull` the source password has 2 copies, the listener password and every KEK of the keyring 1, and nothing is wiped or locked (no `OPENSSL_cleanse`, `mlock` or core-dump setting in `src/`).
 
+**Update (2026-12-08):** in GTID mode, since PBS-165, a GCM KEK no longer catches a replaced key either. A start never unwraps the last binlog's key, so every start acts like the rotated case. `keyring_test gtid/a_kek_replaced_gcm` and `gtid/e_wrong_keyring_gcm` now fail; they are listed under [[109]].
+
 ### Tests
 
 Since `0442214`: `extra/qa/keyring_test.py` (Tuesdays position, Thursdays gtid; 19 cases): `a_kek_replaced_ctr`, `a_kek_replaced_gcm_rotated`, `a_cipher_changed` and `e_wrong_keyring_ctr` are known failures of this ticket.

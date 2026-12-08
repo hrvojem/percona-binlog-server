@@ -499,6 +499,28 @@ def storage_digest() -> str:
     return digest.hexdigest()[:16]
 
 
+def storage_files() -> dict:
+    """The storage's files: name -> digest of the content."""
+    return {path.name: hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+            for path in harness.BINSRV.storage.iterdir() if path.is_file()}
+
+
+def storage_kept(files_before: dict, transactions_before: int) -> bool:
+    """Whether a run left the storage as it was. In GTID (rewrite) mode
+    every start opens a new binlog when the last one holds events (PBS-165),
+    so there a new binlog without transactions, and the index naming it,
+    are accepted as long as every other file is unchanged."""
+    files = storage_files()
+    if files == files_before:
+        return True
+    if not harness.BINSRV.gtid_mode:
+        return False
+    kept = all(files.get(name) == digest for name, digest
+               in files_before.items() if name != "binlog.index")
+    return kept and transactions_in(harness.BINSRV.storage) == \
+        transactions_before
+
+
 def transactions_in(directory: Path) -> int:
     """The transactions (GTID events) in the binlogs of a directory; -1 if
     a binlog cannot be walked."""
@@ -1470,7 +1492,8 @@ def case_huge_event(name: str) -> dict:
 
 def case_huge_event_declared(name: str) -> dict:
     prepare([rows_statement(1, 16)])
-    before = storage_digest()
+    files_before = storage_files()
+    transactions_before = transactions_in(harness.BINSRV.storage)
     held = {}
 
     def after(process, proxy, result):
@@ -1486,7 +1509,7 @@ def case_huge_event_declared(name: str) -> dict:
                     "declared_size": DECLARED_EVENT_SIZE}, after=after)
     run.update(held)
     run["declared_event_mib"] = DECLARED_EVENT_SIZE // MIB
-    run["storage_unchanged"] = storage_digest() == before
+    run["storage_unchanged"] = storage_kept(files_before, transactions_before)
     problems = []
     if follows_stream(run):
         problems.append(

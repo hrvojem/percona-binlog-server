@@ -46,6 +46,10 @@ Setting the member to `null` (`"encryption": null`) is taken as no record too: `
 
 **Update (2026-11-16, third pass):** the read side, end to end. The data file of an encrypted binlog was replaced with plaintext events (the source's own binlog with the value of one WRITE_ROWS event changed and its CRC32 recomputed) and the `encryption` member deleted from its metadata; `metadata.json` still says the storage is encrypted and `pull` runs with the keyring. `pull` serves the file and a MySQL 8.4.8 replica applies the attacker's row, in position mode and with `SOURCE_AUTO_POSITION=1`, with no error on either side. Unlike the bit flips of PBS-126, the attacker writes whole events with valid checksums. The write side behaves the same in rewrite mode (6 new rows in plaintext in `rw.000004`).
 
+### Update (2026-12-08): position mode only
+
+Since PBS-165 a start in GTID mode opens a new binlog instead of appending to the last one, and that new binlog is encrypted as `metadata.json` says. `metadata_tamper_test gtid/strip_encryption` passes on `7ca9067`. Position mode is unchanged. The other side of the same change is [[109]].
+
 ### Tests
 
 `extra/qa/metadata_tamper_test.py`, case `strip_encryption` (added in `7746110`; Tuesdays in the nightly, position mode), listed in `extra/qa/nightly/qa_known_failures.txt`. It fails the same way in GTID mode. A `fetch` that refuses the edited metadata passes it. Not added: a property next to `StorageNeverServesABinlogStrippedOfEncryption` in `tests/storage_property_test.cpp`. Since `732410b` the test also has `encryption_null` (a known failure of this ticket) and the cases of the refused forms, which pass. Since `eb0194d`: `extra/qa/replica_tamper_test.py`, case `plaintext_swap` (position on Thursdays, gtid on Sundays), and `rewrite_attack_test.py`, case `storage_tail_encryption_removed`; known failures of this ticket.

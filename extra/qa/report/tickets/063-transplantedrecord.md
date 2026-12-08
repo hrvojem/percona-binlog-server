@@ -47,6 +47,10 @@ An encryption record is valid only for the binlog it was generated for, and a ke
 
 **Update (2026-11-16, third pass):** the same edits in rewrite mode (`rewrite_attack_test.py`). A record copied from `rw.000001`: 264 appended bytes decrypt with that binlog's keystream. The IV counter lowered by 64 blocks: 852 appended bytes repeat the file's own keystream from 1,024 bytes lower. `size` lowered to the start of the last transaction: 403 bytes are encrypted over the same offsets, the cut-off transaction is never fetched again, and a replica of `pull` ends with 74 of the source's 82 rows.
 
+### Update (2026-12-08): the transplant is position mode only
+
+Since PBS-165 a start in GTID mode opens a new binlog with a key of its own instead of appending under the transplanted record, so `metadata_tamper_test gtid/transplant_encryption` passes on `7ca9067`. Position mode and the lowered-`size` variant are unchanged. See also [[109]].
+
 ### Tests
 
 `extra/qa/metadata_tamper_test.py`, case `transplant_encryption` (added in `7746110`; Tuesdays in the nightly, position mode), listed in `extra/qa/nightly/qa_known_failures.txt`. It fails the same way in GTID mode. Since `732410b` the test also has `data_iv_counter_lowered` (both modes) and `size_rewrite` (GTID mode), known failures of this ticket; `size` without rewrite passes. Not added: a variant of `run_keystream_property` in `tests/storage_property_test.cpp`. Since `eb0194d`: `extra/qa/rewrite_attack_test.py`, cases `storage_tail_encryption_transplanted`, `storage_tail_iv_lowered` and `storage_tail_size_lowered`, known failures of this ticket.

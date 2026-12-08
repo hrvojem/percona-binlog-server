@@ -36,6 +36,8 @@ Once encryption is configured, nothing more is appended in plaintext: the open b
 
 When the storage's encryption format changes from none to a format, rotate at start-up (in rewrite mode PBS names its own binlogs, so this is cheap); in position mode log a warning that names the binlog that stays plaintext, or refuse to append to it.
 
+**Update (2026-12-08): position mode only.** Since PBS-165 a start in GTID mode opens a new binlog, which is encrypted from its first byte. `keyring_test gtid/b_encryption_on` passes on `7ca9067`.
+
 ### Tests
 
 Since `0442214`: `extra/qa/keyring_test.py`, case `b_encryption_on`, a known failure of this ticket.

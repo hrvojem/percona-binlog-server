@@ -1154,10 +1154,24 @@ BOOST_AUTO_TEST_CASE(RewriterGtidEventWithoutChecksumGetsItsSize) {
     events::event_storage buffer;
     [[maybe_unused]] const events::event_view rewritten_v{
         events::rewriter::rewrite(translator, source_v, buffer, magic_size)};
-    require(std::size(buffer) == std::size(source) + footer_size,
-            "the rewritten event has " + std::to_string(std::size(buffer)) +
-                " bytes, expected " +
-                std::to_string(std::size(source) + footer_size));
+    // an untagged GTID event has fixed-width fields: it grows by the footer
+    // only; a tagged one is re-encoded with variable-length fields and its
+    // transaction_length may cross an encoding boundary, so it may grow
+    // more (in production 'rewrite' refuses sources without checksums, so
+    // the transaction_length this path computes - which does not count the
+    // footers added to the later events - is never written)
+    if (transaction.tagged) {
+      require(std::size(buffer) >= std::size(source) + footer_size,
+              "the rewritten tagged event has " +
+                  std::to_string(std::size(buffer)) + " bytes, at least " +
+                  std::to_string(std::size(source) + footer_size) +
+                  " expected");
+    } else {
+      require(std::size(buffer) == std::size(source) + footer_size,
+              "the rewritten event has " + std::to_string(std::size(buffer)) +
+                  " bytes, expected " +
+                  std::to_string(std::size(source) + footer_size));
+    }
     // parsing it back as an event with a checksum checks its size field and
     // its CRC
     const auto result_context{make_context(true)};

@@ -520,3 +520,4 @@ tla_models_test tla/model/pullpos_reset  PBS-141: after RESET BINARY LOGS the so
 tla_models_test tla/model/listener_crash  ticket 107: after a source crash right after a rotation the magic-only binlog stops every reader
 reader_after_source_crash_test position/*  ticket 107: no client of pull reads past the binlog left as the magic only after a source crash right after a rotation
 shadow_test */soak_s3  PBS-167 (likely): the soak's last transaction is not in the storage when the run ends (the same symptom as */quiet); on 2026-12-06 the run also hit Shadow's time limit
+checksum_change_test gtid/*  ticket 108: in GTID (rewrite) mode a source binlog without checksums stops pull, and fetch / pull fail at that binlog for good, also after the source is back on CRC32

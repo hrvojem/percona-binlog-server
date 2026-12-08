@@ -47,8 +47,15 @@ JSON line each):
                    kill came between a binlog's last transaction and its
                    ROTATE (ticket 14 (PBS-80): the GTID-mode resume starts in the
                    next binlog); hit on 9.7 on 2026-11-05;
+  killed_rewrite_takeover
+                   (GTID mode) killed_takeover with a 'replication.rewrite'
+                   section; the copy is checked through the replica;
   downgrade        (reported, not checked) the release lists the storage
                    after the current build has written to it.
+
+With --old-current-config the old binary is an earlier build of the current
+release (for example the build before a change to how binlogs are written)
+and is given the full configuration.
 
 Uses the helpers of fetch_crash_test.py and pull_replica_test.py. Example:
 
@@ -132,7 +139,7 @@ class Takeover:
         self.binsrv.write_config()
         config = json.loads(self.binsrv.config_path.read_text())
         old = {key: value for key, value in config.items()
-               if key not in NEW_SECTIONS}
+               if self.args.old_current_config or key not in NEW_SECTIONS}
         self.old_config.write_text(json.dumps(old, indent=2))
 
     def run(self, binary: Path, mode: str, config: Path, *extra,
@@ -319,8 +326,10 @@ def takeover_case(args, source, replica, name: str, first_row: int,
     return result
 
 
-def killed_case(args, source, replica, first_row: int) -> dict:
-    takeover = Takeover(args, "killed")
+def killed_case(args, source, replica, first_row: int,
+                rewrite: bool = False) -> dict:
+    takeover = Takeover(args, "killed-rewrite" if rewrite else "killed",
+                        rewrite=rewrite)
     takeover.binsrv.checkpoint_size = "64K"
     workload(source, 1500, first_row, 100, 4000)
     takeover.write_configs()
@@ -331,7 +340,12 @@ def killed_case(args, source, replica, first_row: int) -> dict:
     deadline = time.monotonic() + harness.FETCH_TIMEOUT_SECONDS
     killed_at = None
     while time.monotonic() < deadline and process.poll() is None:
-        size = takeover.binsrv.stored_data_size()
+        # rewrite mode names the binlogs after REWRITE's base_file_name
+        size = (sum(path.stat().st_size
+                    for path in takeover.binsrv.storage.glob(
+                        REWRITE["base_file_name"] + ".[0-9]*")
+                    if path.suffix not in (".json", ".tmp"))
+                if rewrite else takeover.binsrv.stored_data_size())
         if size > 1_500_000:
             process.send_signal(signal.SIGKILL)
             killed_at = size
@@ -352,10 +366,16 @@ def killed_case(args, source, replica, first_row: int) -> dict:
     if error:
         return {"killed_at_bytes": killed_at, "leftovers": leftovers,
                 "error": error, "ok": False}
+    result = {"killed_at_bytes": killed_at, "leftovers": leftovers,
+              "binlogs": len(takeover.binsrv.indexed_binlogs())}
+    if rewrite:
+        # renamed binlogs: the copy is checked through the replica
+        served = served_to_replica(source, replica, takeover, args.port + 2)
+        result.update(served)
+        result["ok"] = served["replica_matches"] and served["pull_alive"]
+        return result
     copy_error = complete_copy(source, takeover)
-    return {"killed_at_bytes": killed_at, "leftovers": leftovers,
-            "binlogs": len(takeover.binsrv.indexed_binlogs()),
-            "copy_error": copy_error, "ok": copy_error is None}
+    return {**result, "copy_error": copy_error, "ok": copy_error is None}
 
 
 def run(args) -> list:
@@ -384,7 +404,7 @@ def run(args) -> list:
              "killed_takeover"] +
             (["s3_takeover"] if args.s3_bucket_dir else []) +
             (["rewrite_takeover"] if gtid_mode else []))
-        if "rewrite_takeover" in cases and not gtid_mode:
+        if not gtid_mode and any("rewrite" in name for name in cases):
             raise SystemExit("rewrite_takeover needs --mode gtid (rewrite "
                              "mode requires GTID replication)")
         for name in cases:
@@ -405,6 +425,9 @@ def run(args) -> list:
                        rewrite=True)
             elif name == "killed_takeover":
                 report(name, killed_case, args, source, replica, 1)
+            elif name == "killed_rewrite_takeover":
+                report(name, killed_case, args, source, replica, 1,
+                       rewrite=True)
             else:
                 raise SystemExit(f"unknown case {name}")
     finally:
@@ -431,6 +454,11 @@ def main():
                              "enables s3_takeover")
     parser.add_argument("--s3-access-key", default="pbsaccesskey")
     parser.add_argument("--s3-secret-key", default="pbs/secret+key=1")
+    parser.add_argument("--old-current-config", action="store_true",
+                        help="the old binary takes the current configuration "
+                             "format (an earlier build of this release "
+                             "rather than 0.4.x): its configuration keeps "
+                             "the 'instance' and later sections")
     parser.add_argument("--cases", default="",
                         help="comma-separated case names (default: all)")
     parser.add_argument("--tolerate-ticket-14", action="store_true",

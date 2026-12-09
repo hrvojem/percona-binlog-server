@@ -487,6 +487,27 @@ def run_scenario(args, name: str, scenario: str, extra: dict,
     result.update(shadow_exit=int(verdict.group(2)),
                   storage_mismatches=int(verdict.group(3)),
                   timestamp_check=int(verdict.group(4)))
+    # a kill offset past the end of a short run: the process to be killed
+    # had already exited 0, which Shadow reports as an unexpected final
+    # state. Nothing was killed, so the case tested nothing, but the run
+    # itself is fine when every other check passed.
+    shadow_log = args.workdir / run_name / "shadow.log"
+    shadow_output = (shadow_log.read_text(errors="replace")
+                     if shadow_log.exists() else "")
+    unexpected = re.findall(r"^Error: process \S+ exited with status .*?; "
+                            r"expected end state was (\S+: \S+) but was "
+                            r"(\S+: \S+)$", shadow_output, re.M)
+    if (not result["ok"] and result["shadow_exit"] == 1
+            and result["storage_mismatches"] == 0
+            and result["timestamp_check"] == 0
+            and (verdict.group(5) or "").endswith("ok")
+            and unexpected and all(expected == "signaled: SIGKILL" and
+                                   got == "exited: 0"
+                                   for expected, got in set(unexpected))
+            and re.search(r"\b1 managed processes in unexpected final "
+                          r"state", output)
+            and len(unexpected) == 1):
+        result.update(ok=True, kill_after_exit=True)
     if verdict.group(5):
         result["checks"] = verdict.group(5)
     if "PBS_KILL_US" in extra:

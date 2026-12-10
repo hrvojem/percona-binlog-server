@@ -16,10 +16,8 @@ reached: Installing `percona-binlog-server_0.5.0-1.jammy_amd64.deb` or `…bookw
 
 `binlog-server_builder.sh` (`install_toolchain_deb`) builds the jammy package with GCC 14 from the `ppa:ubuntu-toolchain-r/test` PPA, and the bookworm package with GCC 14 from Debian **testing** (it adds `deb http://deb.debian.org/debian testing main` to the build container). dpkg-shlibdeps then records the libraries of those environments:
 
-| Package | Depends (excerpt) | The distribution has |
-|---|---|---|
-| jammy | `libstdc++6 (>= 14)` | 12.3.0 |
-| bookworm | `libc6 (>= 2.38)`, `libstdc++6 (>= 14)` | 2.36, 12.2.0 |
+- **jammy** depends on `libstdc++6 (>= 14)`; Ubuntu 22.04 has 12.3.0.
+- **bookworm** depends on `libc6 (>= 2.38)` and `libstdc++6 (>= 14)`; Debian 12 has 2.36 and 12.2.0.
 
 Neither the distribution nor the Percona repository provides these versions, so `apt-get install` fails with "unmet dependencies" and "held broken packages". Forcing the install would not help: the binary needs the newer symbols. The packages for noble, resolute and trixie install and work.
 

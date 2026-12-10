@@ -11,7 +11,8 @@ status_text: Open
 priority: Medium
 component: binsrv/events (reader_context)
 reached: `fetch` / `pull` reaching a transaction of 4 GiB or more (a bulk load, a large DELETE or UPDATE in one transaction)
-field_order: Status|Priority|Component|Jira
+field_order: Status|Priority|Component|Jira|Related
+related: PBS-171 (with encryption on, 2 GiB is already enough)
 field.Jira: PBS-114
 ---
 ### Summary

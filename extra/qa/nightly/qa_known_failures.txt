@@ -474,19 +474,19 @@ listener_command_fuzz_test */regex_after_line_feed  Tomislav PBT-095: since upst
 listener_command_fuzz_test */regex_after_line_feed/tls  Tomislav PBT-095: as without TLS
 rewrite_attack_test gtid/config_verify_checksum_off  PBS-181 (Tomislav PBT-022): with verify_checksum false the reader context starts without a CRC footer and rewrite mode skips the source FORMAT_DESCRIPTION that would set it, so the first transaction of every connection fails with 'extra bytes in the gtid_log event body' and nothing is stored
 telemetry_test position/concurrent_first_starts  Tomislav PBT-053: processes of one instance starting together with no instance_id all write and rename the same 'instance_id.tmp' (instance_id.cpp:75-83); one fails 'cannot rename instance id tmp file' or 'cannot open path for fsync' and exits 1 (timing-dependent: may pass)
-config_contract_test */unknown_key*  Tomislav PBT-030: unknown or misspelled configuration keys, sections and options placed in the wrong section are silently ignored (an optional option keeps its default)
-config_contract_test */replication.rewrite.base_file_name/empty_string  Tomislav PBT-029: an empty rewrite.base_file_name is accepted at load
-config_contract_test */replication.rewrite.base_file_name/slash  Tomislav PBT-029: a '/'-containing rewrite.base_file_name is accepted at load
-config_contract_test */replication.rewrite.base_file_name/dot_dot  Tomislav PBT-029: rewrite.base_file_name '..' is accepted at load
+config_contract_test */unknown_key*  PBS-196 (Tomislav PBT-030): unknown or misspelled configuration keys, sections and options placed in the wrong section are silently ignored (an optional option keeps its default)
+config_contract_test */replication.rewrite.base_file_name/empty_string  PBS-194 (Tomislav PBT-029): an empty rewrite.base_file_name is accepted at load
+config_contract_test */replication.rewrite.base_file_name/slash  PBS-194 (Tomislav PBT-029): a '/'-containing rewrite.base_file_name is accepted at load
+config_contract_test */replication.rewrite.base_file_name/dot_dot  PBS-194 (Tomislav PBT-029): rewrite.base_file_name '..' is accepted at load
 config_contract_test */replication_source.server_uuid/upper_case  Tomislav PBT-036: an upper-case replication_source.server_uuid is accepted though the README requires the lowercase canonical form
-config_contract_test */readme/options_match_table  README doc error (NEW): README.md:602 documents '<connection.tls.ca>', the option is 'connection.tls.ciphersuites' (no bullet for it)
-config_contract_test */readme/sample_keys_documented  README doc error (NEW): the sample's 'connection.tls.ciphersuites' has no bullet (README.md:602 calls it 'connection.tls.ca')
+config_contract_test */readme/options_match_table  PBS-197 (README doc error): README.md:602 documents '<connection.tls.ca>', the option is 'connection.tls.ciphersuites' (no bullet for it)
+config_contract_test */readme/sample_keys_documented  PBS-197 (README doc error): the sample's 'connection.tls.ciphersuites' has no bullet (README.md:602 calls it 'connection.tls.ca')
 config_contract_test */readme/unit_multipliers  README doc error (NEW): README.md:656 says 'G' means 2^30 but the example is '42 * 2^20' bytes
 config_contract_test */readme/json_blocks_parse  README doc error (NEW): the search_by_gtid_set / purge_binlogs output examples (README.md:342, 416, 457) have trailing commas and are not valid JSON
 config_contract_test */readme/list_output_keys  README doc error (NEW): every JSON response carries '"version": 1', the README examples (README.md:198 and the others) do not show it
-gtid_text_oracle_test */trailing_text_ignored  Tomislav PBT-001: the GTID set parser ignores trailing text ('U:1x' reads as 'U:1'); MySQL rejects it
-gtid_text_oracle_test */space_before_comma  Tomislav PBT-001: a space before ',' ends the parse, later UUID sets are dropped
-gtid_text_oracle_test */tag_case  Tomislav PBT-004: GTID tags are case-sensitive; MySQL folds them to lower case
+gtid_text_oracle_test */trailing_text_ignored  PBS-184 (Tomislav PBT-001): the GTID set parser ignores trailing text ('U:1x' reads as 'U:1'); MySQL rejects it
+gtid_text_oracle_test */space_before_comma  PBS-184 (Tomislav PBT-001): a space before ',' ends the parse, later UUID sets are dropped
+gtid_text_oracle_test */tag_case  PBS-188 (Tomislav PBT-004): GTID tags are case-sensitive; MySQL folds them to lower case
 gtid_text_oracle_test */gno_out_of_range  PBS-70: GNOs outside the valid range (0, an empty interval end, overflow past 64 bits)
 gtid_text_oracle_test */gno_int64_max  PBS-70 (update 2026-12-04): PBS accepts GNO 9223372036854775807; MySQL's largest is 2^63 - 2
 gtid_text_oracle_test */empty_interval  ticket 104: 'U:1-' (MySQL: the empty set) is rejected

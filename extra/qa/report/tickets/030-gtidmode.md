@@ -10,7 +10,7 @@ status: closed
 status_text: Closed: won't do
 priority: Medium
 component: minimysql (network_service)
-related: PBS-90 (`f7b6fef`), PBS-120
+related: PBS-90 (`f7b6fef`), PBS-120, PBS-175 (open: the same scenario reported again)
 reached: A MySQL replica of `pull` when the source has `gtid_mode=ON` (the default on MySQL 9.7) and the storage is in position mode
 field_order: Status|Priority|Component|Jira|Related
 field.Jira: PBS-102

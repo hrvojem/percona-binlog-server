@@ -11,7 +11,8 @@ status_text: Open
 priority: Low
 component: binsrv (main_config), README
 reached: Any deployment upgraded from 0.4.x with an unchanged configuration, in every mode
-field_order: Status|Priority|Component|Introduced in
+field_order: Status|Priority|Component|Introduced in|Related
+related: PBS-125 (replication_source should not be mandatory)
 field.Introduced in: `dc74780` (PBS-3, `replication_source`) and `9387ff1` (PBS-41, `instance`)
 ---
 ### Summary

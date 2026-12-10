@@ -11,7 +11,8 @@ status_text: Open
 priority: Low
 component: minimysql (network_service::handle_exception)
 reached: Any client of `pull` that closes its connection (`mysqlbinlog` finishing, a replica reconnecting)
-field_order: Status|Priority|Component|Jira
+field_order: Status|Priority|Component|Jira|Related
+related: PBS-179 (the same log line, reported as not decipherable)
 field.Jira: PBS-115
 ---
 ### Summary

@@ -10,7 +10,7 @@ status: open
 status_text: Open
 priority: Medium
 component: operations (collector_context::rewrite_and_process_binlog_event)
-related: PBS-80, PBS-98
+related: PBS-25 (the feature that lifts the restriction), PBS-80, PBS-98
 reached: GTID mode (always rewrite mode since PBS-80 / PBS-98): a source whose `binlog_checksum` is switched to NONE at run time, or a GTID-mode source started with NONE
 ---
 ### Summary

@@ -9,6 +9,7 @@ jira_overview: PBS-135
 status: open
 status_text: Open
 priority: Low
+related: PBS-169 (a GTID set that already covers every stored transaction stalls the listener the same way)
 component: minimysql (network_service), operations (sender_context)
 reached: A `pull` listener in GTID mode and any client with the replica credentials
 ---

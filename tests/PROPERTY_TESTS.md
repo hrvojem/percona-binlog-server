@@ -238,15 +238,15 @@ documented behaviour); each one that fails is listed in
 
 | Test binary | Cases added |
 | --- | --- |
-| `gtid_set_property_test` | `GtidSetParseRejectsTrailingText`, `GtidSetParseNeverDropsUuidSets` (PBT-001), `GtidSetTagsAreCaseInsensitive` (PBT-004), `GtidSetEncodeToShortBufferIsRefused` (PBT-086) |
+| `gtid_set_property_test` | `GtidSetParseRejectsTrailingText`, `GtidSetParseNeverDropsUuidSets` (PBT-001, PBS-184), `GtidSetTagsAreCaseInsensitive` (PBT-004, PBS-188), `GtidSetEncodeToShortBufferIsRefused` (PBT-086) |
 | `util_property_test` | all (PBT-009, -010, -089, -090, -091, -092) |
-| `cipher_context_property_test` | `CipherContextOffsetAcceptsAnySpellingOfTheCipherName` (PBT-012), `CipherContextSupportedCipherNamesAreUsable` (PBT-013), `CipherContextOffsetRejectsNonCtrCiphersAtEveryOffset` (PBT-014) |
-| `event_property_test` | `BinlogNameAcceptsEveryMysqlSequenceNumber` (PBT-015), `BinlogNameRejectsLineBreaksAndNul` (PBT-016, PBS-131), `BinlogNamePrintingKeepsStreamFill` (PBT-094), `EventFormatDescriptionIgnoresChecksumFlag` (PBT-018), `EventGtidTaggedBodySkipsUnknownTrailingFields` (PBT-019), `EventReencodedParsedEventHasValidChecksum` (PBT-027), `EventGtidLogBodyOptionalFieldsSurviveEncoding` (PBT-087), `EventReadableCrcIsZeroPaddedHex` (PBT-093) |
+| `cipher_context_property_test` | `CipherContextOffsetAcceptsAnySpellingOfTheCipherName` (PBT-012, PBS-189), `CipherContextSupportedCipherNamesAreUsable` (PBT-013, PBS-191), `CipherContextOffsetRejectsNonCtrCiphersAtEveryOffset` (PBT-014) |
+| `event_property_test` | `BinlogNameAcceptsEveryMysqlSequenceNumber` (PBT-015, PBS-183), `BinlogNameRejectsLineBreaksAndNul` (PBT-016, PBS-131, PBS-194), `BinlogNamePrintingKeepsStreamFill` (PBT-094), `EventFormatDescriptionIgnoresChecksumFlag` (PBT-018), `EventGtidTaggedBodySkipsUnknownTrailingFields` (PBT-019), `EventReencodedParsedEventHasValidChecksum` (PBT-027), `EventGtidLogBodyOptionalFieldsSurviveEncoding` (PBT-087), `EventReadableCrcIsZeroPaddedHex` (PBT-093) |
 | `reader_context_property_test` | `ReaderContextReportsBoundaryAfterPreamble` (PBT-020), `ReaderContextRejectsArtificialGtidEvent` (PBT-021), `ReaderContextAcceptsEventEndingAt4GiB` (PBT-023); the valid-stream oracle no longer requires "no boundary" after the preamble |
 | `rewriter_property_test` | `RewriterCollectorFlowAcceptsSourceStream` (PBT-022, PBS-181), `RewriterMaterializedFormatDescriptionKeepsItsFooter` (PBT-088) |
 | `storage_property_test` | `StorageLongCheckpointIntervalDoesNotFlushEarly` (PBT-028), `StorageCrashWhileCreatingNonConsecutiveBinlogIsRecovered` (PBT-062) |
 | `search_helpers_property_test` | `TimestampSearchSkipsBinlogsWithoutEvents` (PBT-031, PBS-182) |
-| `config_value_property_test` | `ConfigRewriteBaseFileNameIsValidatedOnLoad` (PBT-029), `ConfigMisspelledKeyIsRejected` (PBT-030), `ConfigUpperCaseServerUuidIsRejected` (PBT-036), `ConfigConcurrentFirstLoadsAgreeOnInstanceId` (PBT-053, a race) |
+| `config_value_property_test` | `ConfigRewriteBaseFileNameIsValidatedOnLoad` (PBT-029, PBS-194), `ConfigMisspelledKeyIsRejected` (PBT-030, PBS-196), `ConfigUpperCaseServerUuidIsRejected` (PBT-036), `ConfigConcurrentFirstLoadsAgreeOnInstanceId` (PBT-053, a race) |
 | `replication_source_property_test` | `ReplicationSourceRefusesUnservableDumpPositionsWithAnError` (PBT-037), `ReplicationSourceHeartbeatVersionFollowsTheDumpFlag` (PBT-048; `ReplicationSourceHeartbeatsFollowTheRequestedPeriod` now sets `USE_HEARTBEAT_EVENT_V2`, as replicas do), `ReplicationSourceRefusesHandshakeStatementsAfterALineFeed` (PBT-095) |
 
 Two existing cases still state the six-digit binlog limit as expected

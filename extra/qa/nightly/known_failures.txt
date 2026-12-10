@@ -40,9 +40,9 @@ tsan_gcc14:StorageConcurrentReadBackMatchesDiskOnS3  not a PBS bug (flaky): the 
 tsan_gcc14:StoragePurgeSurvivesAFaultOnS3  not a PBS bug (flaky): the same AWS SDK race as StorageOpeningOfDamagedFilesFailsCleanlyOnS3 (main thread's memcpy out of the response stream in aws_context::get_object_into_byte_buffer, and the stream's destruction in ~Outcome<GetObjectResult>, against an SDK event-loop thread's writes); seen 2026-12-10 (5 reports)
 # Found by Tomislav's property tests (pbt-init-tomislav, report 2026-12-02,
 # local ids PBT-NNN until filed) and missed by ours; ported 2026-12-03
-GtidSetParseRejectsTrailingText  Tomislav PBT-001: GTID set text parser ignores trailing characters ('U:1x' parses as 'U:1'; gtid_set.cpp parse() never checks the remainder)
-GtidSetParseNeverDropsUuidSets  Tomislav PBT-001: a space before ',' ends the GTID set grammar loop, so 'U:1 , V:2' parses as 'U:1' (second UUID set silently dropped)
-GtidSetTagsAreCaseInsensitive  Tomislav PBT-004: GTID tags are case-sensitive (tag.cpp copies characters verbatim), MySQL folds them to lower case
+GtidSetParseRejectsTrailingText  PBS-184 (Tomislav PBT-001): GTID set text parser ignores trailing characters ('U:1x' parses as 'U:1'; gtid_set.cpp parse() never checks the remainder)
+GtidSetParseNeverDropsUuidSets  PBS-184 (Tomislav PBT-001): a space before ',' ends the GTID set grammar loop, so 'U:1 , V:2' parses as 'U:1' (second UUID set silently dropped)
+GtidSetTagsAreCaseInsensitive  PBS-188 (Tomislav PBT-004): GTID tags are case-sensitive (tag.cpp copies characters verbatim), MySQL folds them to lower case
 GtidSetEncodeToShortBufferIsRefused  Tomislav PBT-086: gtid_set::encode_to() into a span shorter than calculate_encoded_size() writes past it (debug: assert at byte_span_inserters.hpp:40; release: overrun of the guard bytes)
 ByteSpanCheckedFixedIntInsertionRejectsInvalidWidth  Tomislav PBT-009: unsigned insert_fixed_int_to_byte_span_checked accepts width 0 / > sizeof(T) (debug: assert at byte_span_inserters.hpp:38/39; release: returns true)
 ByteSpanCheckedFixedIntExtractionRejectsInvalidWidth  Tomislav PBT-009: unsigned extract_fixed_int_from_byte_span_checked accepts width 0 / > sizeof(T) (debug: assert at byte_span_extractors.hpp:39/40; release: returns true)
@@ -51,11 +51,11 @@ SemanticVersionSurvivesEncoding  Tomislav PBT-089: semantic_version parses compo
 HexValueLexicalCastRoundTrip  Tomislav PBT-090: an empty hex_value is written as "" and operator>> cannot read it back (bad_lexical_cast)
 HexValueFailedAssignmentKeepsValue  Tomislav PBT-091: hex_value::assign() of a malformed string resizes the value before unhex() throws (no strong guarantee)
 FlagSetDefaultInitializedIsEmpty  Tomislav PBT-092: util::flag_set bits_ has no initializer, a default-initialized set holds whatever the memory held
-CipherContextOffsetAcceptsAnySpellingOfTheCipherName  Tomislav PBT-012: create_with_offset() accepts the mode suffix only as 'ctr'/'CTR'; 'AES-128-cTR' passes the constructor and the configuration but every encrypted write/read at offset > 0 throws
-CipherContextSupportedCipherNamesAreUsable  Tomislav PBT-013: is_cipher_name_supported() reports legacy-provider ciphers (DES-CBC, BF, CAST5, SEED, RC2, IDEA) as supported; the constructor then fails ("unsupported")
+CipherContextOffsetAcceptsAnySpellingOfTheCipherName  PBS-189 (Tomislav PBT-012): create_with_offset() accepts the mode suffix only as 'ctr'/'CTR'; 'AES-128-cTR' passes the constructor and the configuration but every encrypted write/read at offset > 0 throws
+CipherContextSupportedCipherNamesAreUsable  PBS-191 (Tomislav PBT-013): is_cipher_name_supported() reports legacy-provider ciphers (DES-CBC, BF, CAST5, SEED, RC2, IDEA) as supported; the constructor then fails ("unsupported")
 CipherContextOffsetRejectsNonCtrCiphersAtEveryOffset  Tomislav PBT-014: create_with_offset(0) returns before the CTR check and accepts ECB/CBC/GCM
-BinlogNameAcceptsEveryMysqlSequenceNumber  Tomislav PBT-015: composite_binlog_name supports only 6 sequence digits; MySQL's binlog.1000000 is rejected (parse and constructor), next() stops at 999999
-BinlogNameRejectsLineBreaksAndNul  ticket 59 (PBS-131) / Tomislav PBT-016: composite_binlog_name accepts '\n', '\r' and NUL in the base name (rotate name or rewrite.base_file_name), which breaks binlog.index
+BinlogNameAcceptsEveryMysqlSequenceNumber  PBS-183 (Tomislav PBT-015): composite_binlog_name supports only 6 sequence digits; MySQL's binlog.1000000 is rejected (parse and constructor), next() stops at 999999
+BinlogNameRejectsLineBreaksAndNul  ticket 59 (PBS-131) / PBS-194 (Tomislav PBT-016): composite_binlog_name accepts '\n', '\r' and NUL in the base name (rotate name or rewrite.base_file_name), which breaks binlog.index
 BinlogNamePrintingKeepsStreamFill  Tomislav PBT-094: operator<<(composite_binlog_name) leaves the stream fill set to '0'
 EventFormatDescriptionIgnoresChecksumFlag  Tomislav PBT-018: create_event<FORMAT_DESCRIPTION>(include_checksum=false) throws "invalid event footer length" (event_size computed before the flag is forced)
 EventReencodedParsedEventHasValidChecksum  Tomislav PBT-027: event::encode_to() writes the CRC stored at parse time; a normalised field (FDE server_version padding) leaves a stale CRC
@@ -73,7 +73,7 @@ RewriterMaterializedFormatDescriptionKeepsItsFooter  Tomislav PBT-088: materiali
 StorageLongCheckpointIntervalDoesNotFlushEarly  Tomislav PBT-028: checkpoint_interval near 292 years overflows steady_clock arithmetic (signed overflow) and every transaction is flushed at once
 StorageCrashWhileCreatingNonConsecutiveBinlogIsRecovered  Tomislav PBT-062: interrupted creation of a binlog that is not name.next() is not recognised by startup recovery (storage_core.cpp:795-818); the storage refuses to open
 TimestampSearchSkipsBinlogsWithoutEvents  PBS-182 (Tomislav PBT-031): binlogs with no events (epoch min_timestamp) are always selected, "Timestamp is too old" never reported
-ConfigRewriteBaseFileNameIsValidatedOnLoad  Tomislav PBT-029: empty or '/'-containing rewrite.base_file_name accepted at load, fails at the first transaction
-ConfigMisspelledKeyIsRejected  Tomislav PBT-030: unknown/misspelled configuration keys are silently ignored (a misspelled "encryption" stores plaintext)
+ConfigRewriteBaseFileNameIsValidatedOnLoad  PBS-194 (Tomislav PBT-029): empty or '/'-containing rewrite.base_file_name accepted at load, fails at the first transaction
+ConfigMisspelledKeyIsRejected  PBS-196 (Tomislav PBT-030): unknown/misspelled configuration keys are silently ignored (a misspelled "encryption" stores plaintext)
 ConfigUpperCaseServerUuidIsRejected  Tomislav PBT-036: upper-case replication_source.server_uuid accepted and served verbatim
 ConfigConcurrentFirstLoadsAgreeOnInstanceId  Tomislav PBT-053: concurrent first loads race on the fixed instance_id.tmp file (one fails in fsync/rename); a race, may pass on some runs

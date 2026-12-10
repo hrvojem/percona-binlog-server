@@ -10,7 +10,7 @@ status: open
 status_text: Open
 priority: Medium
 component: binsrv (composite_binlog_name, filesystem_storage_backend, storage_core), operations (collector_context)
-related: PBS-130 (symlinks), PBS-133 (plain-TCP authentication)
+related: PBS-130 (symlinks), PBS-133 (plain-TCP authentication), PBS-194 (the same names through rewrite.base_file_name)
 reached: A compromised source, or an attacker on a `fetch` / `pull` connection without TLS verification (the default `preferred` SSL mode does not verify), filesystem storage
 ---
 ### Summary

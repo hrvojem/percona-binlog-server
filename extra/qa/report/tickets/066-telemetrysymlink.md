@@ -4,11 +4,13 @@ anchor: telemetrysymlink
 title: Telemetry reports are written through symlinks, under a temporary name that can be predicted
 type: Bug
 component_line: security · binsrv (telemetry), util (file helpers)
+jira: PBS-172
+jira_overview: PBS-172
 status: open
 status_text: Open
-priority: Low
+priority: Medium
 component: binsrv (telemetry), util (file_operations_helpers)
-related: PBS-130
+related: PBS-130, PBS-168 (code audit epic)
 reached: `pull` with telemetry on (the default) and a telemetry directory that another account can write to
 ---
 ### Summary

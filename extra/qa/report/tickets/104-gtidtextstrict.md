@@ -8,7 +8,7 @@ status: open
 status_text: Open
 priority: Low
 component: binsrv/gtids (gtid_set parser)
-related: PBS-70
+related: PBS-70, PBS-184 and PBS-188 (the parser's other differences from MySQL)
 reached: `search_by_gtid_set` and binlog metadata with a set in one of these spellings
 ---
 ### Summary

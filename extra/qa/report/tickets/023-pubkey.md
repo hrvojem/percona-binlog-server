@@ -8,7 +8,7 @@ jira: PBS-133
 jira_overview: PBS-133
 status: open
 status_text: Open
-priority: Medium
+priority: Low
 component: easymysql (connection), connection configuration
 reached: `connection.ssl.mode = disabled` with any password user on MySQL 8.x, the only way on 9.x
 ---

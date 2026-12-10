@@ -8,7 +8,7 @@ jira: PBS-166
 jira_overview: PBS-166
 status: open
 status_text: Open
-priority: High
+priority: Low
 component: minimysql (network_service)
 related: PBS-118, PBS-152, PBS-156, PBS-71, PBS-70
 reached: Any client that has logged in to the replication source (the replication user's password, PBS-139's shipped one, or a compromised replica)

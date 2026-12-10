@@ -9,7 +9,7 @@ jira: PBS-72
 jira_overview: PBS-72
 status: open
 status_text: Open
-priority: Low
+priority: Medium
 component: binsrv/storage
 reached: `pull` / `fetch` reconnecting after the source was killed right after a rotation (reproduced with MySQL 8.4.8)
 ---

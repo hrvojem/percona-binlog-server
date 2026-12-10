@@ -9,7 +9,7 @@ jira_overview: PBS-165
 status: partly
 status_text: Partly fixed (PBS-165 parts 1–2)
 article_status: Open; partly fixed upstream in `cb2e46c` and `aaa11e9` (PBS-165 parts 1–2), merged as `7bf911f`
-priority: Medium
+priority: High
 component: operations (collector_context), binsrv (storage_core)
 related: PBS-81, PBS-144, PBS-80
 reached: GTID mode (always rewrite mode since `4717df9`); `fetch` or `pull` killed during a rotation, or the last binlog deleted as a repair

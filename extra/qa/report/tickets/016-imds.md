@@ -8,7 +8,7 @@ jira: PBS-84
 jira_overview: PBS-84
 status: open
 status_text: Open
-priority: Low
+priority: Medium
 component: binsrv (s3_storage_backend)
 reached: Every operation mode with an S3 storage backend, on hosts outside AWS EC2
 ---

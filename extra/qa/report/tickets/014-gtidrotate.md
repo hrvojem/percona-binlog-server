@@ -9,7 +9,7 @@ jira_overview: PBS-80
 status: fixed
 status_text: Fixed upstream
 article_status: Fixed upstream in `4717df9` (PBS-80 / PBS-98, #235)
-priority: Medium
+priority: High
 component: operations (collector_context), binsrv/storage
 reached: `fetch` / `pull` in GTID mode, when the source rotates its binlog while the Binlog Server is caught up or disconnected
 ---

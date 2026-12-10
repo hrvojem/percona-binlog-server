@@ -8,7 +8,7 @@ jira: PBS-148
 jira_overview: PBS-148
 status: open
 status_text: Open
-priority: High
+priority: Medium
 component: binsrv/events (reader_context), binsrv (storage)
 related: PBS-143 (the destructor's flush), PBS-147
 reached: A source or man in the middle that lowers `transaction_length` in a GTID event, in every replication mode

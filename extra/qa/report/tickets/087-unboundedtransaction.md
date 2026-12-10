@@ -8,7 +8,7 @@ jira: PBS-163
 jira_overview: PBS-163
 status: open
 status_text: Open
-priority: High
+priority: Medium
 component: binsrv (storage), binsrv/events (reader_context), operations (pull_operation)
 related: PBS-114, PBS-134, PBS-69
 reached: A compromised source or a man in the middle on an unverified connection (PBS-134); without checkpoint settings, any large binlog from an honest source

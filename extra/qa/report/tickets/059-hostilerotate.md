@@ -8,7 +8,7 @@ jira: PBS-131
 jira_overview: PBS-131
 status: open
 status_text: Open
-priority: High
+priority: Medium
 component: binsrv (composite_binlog_name, filesystem_storage_backend, storage_core), operations (collector_context)
 related: PBS-130 (symlinks), PBS-133 (plain-TCP authentication)
 reached: A compromised source, or an attacker on a `fetch` / `pull` connection without TLS verification (the default `preferred` SSL mode does not verify), filesystem storage

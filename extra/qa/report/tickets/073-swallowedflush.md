@@ -9,7 +9,7 @@ jira_overview: PBS-143
 status: partly
 status_text: Partly fixed (PBS-150, PBS-165)
 article_status: Open; partly fixed upstream in `0e45db5` (PBS-150, `fetch`) and by the PBS-165 merge `7bf911f` (`pull` on a signal, file storage); S3 not re-checked
-priority: High
+priority: Low
 component: binsrv (storage), operations (collector_context)
 related: PBS-83, PBS-126
 reached: `fetch` at EOF or `pull` on SIGTERM / SIGINT, with or without checkpointing, whose flush at exit fails: a full disk, an I/O error, failing S3 uploads, or binlog metadata that makes the encryption setup fail

@@ -8,7 +8,7 @@ jira: PBS-126
 jira_overview: PBS-126
 status: open
 status_text: Open
-priority: High
+priority: Medium
 component: binsrv (storage_core, encryption_config), operations (sender_single_file_context), binsrv (indexed_event_block)
 related: PBS-104 (CTR keystream reuse)
 reached: An encrypted storage that someone can write to without holding the keyring (a shared file system, an S3 bucket, a backup copy), every mode

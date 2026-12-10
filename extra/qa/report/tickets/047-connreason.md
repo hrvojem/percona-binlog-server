@@ -8,7 +8,7 @@ jira: PBS-121
 jira_overview: PBS-121
 status: open
 status_text: Open
-priority: Medium
+priority: Low
 component: operations (collector_context)
 reached: Any failed connection to the MySQL source: a wrong password, an unreachable host, a TLS verification failure
 ---

@@ -8,7 +8,7 @@ jira: PBS-144
 jira_overview: PBS-144
 status: open
 status_text: Open
-priority: Medium
+priority: Low
 component: operations (collector_context), binsrv/events (reader_context), binsrv (storage_core)
 related: PBS-131, PBS-134
 reached: A compromised source, or an attacker on a `fetch` / `pull` connection without TLS verification (PBS-134)

@@ -8,7 +8,7 @@ jira: PBS-77
 jira_overview: PBS-77
 status: open
 status_text: Open
-priority: Medium
+priority: Low
 component: util (ctime_timestamp), search_by_timestamp
 reached: `search_by_timestamp` with a mistyped time
 ---

@@ -9,7 +9,7 @@ jira_overview: PBS-104
 status: partly
 status_text: Partly fixed (PBS-132, PBS-165)
 article_status: Open; the rewrite-mode paths closed by the merge of `7bf911f` (PBS-132, PBS-165)
-priority: Medium
+priority: High
 component: binsrv/storage (storage_core encryption)
 related: PBS-74, PBS-83
 reached: An encrypted storage whose writer stops with unrecorded data (crash, failed checkpoint) and then writes different bytes at that offset (rewrite mode, a source change)

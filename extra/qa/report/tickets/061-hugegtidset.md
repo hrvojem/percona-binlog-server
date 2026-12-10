@@ -8,7 +8,7 @@ jira: PBS-135
 jira_overview: PBS-135
 status: open
 status_text: Open
-priority: Medium
+priority: Low
 component: minimysql (network_service), operations (sender_context)
 reached: A `pull` listener in GTID mode and any client with the replica credentials
 ---

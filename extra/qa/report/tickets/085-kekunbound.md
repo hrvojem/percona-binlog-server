@@ -8,7 +8,7 @@ jira: PBS-161
 jira_overview: PBS-161
 status: open
 status_text: Open
-priority: High
+priority: Low
 component: binsrv (storage_core, file_keyring, keyring_record)
 related: PBS-126, PBS-136, PBS-137, PBS-143
 reached: An encrypted storage with a CTR KEK (or any KEK the operator rotates to) whose keyring file someone else can write, or a wrong keyring backup with the right ids

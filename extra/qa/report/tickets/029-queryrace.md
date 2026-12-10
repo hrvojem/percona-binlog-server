@@ -8,7 +8,7 @@ jira: PBS-101
 jira_overview: PBS-101
 status: open
 status_text: Open
-priority: Medium
+priority: Low
 component: binsrv (filesystem_storage_backend)
 related: PBS-100, PBS-27
 reached: `list` / `search_by_*` on a filesystem storage while `fetch` / `pull` is writing

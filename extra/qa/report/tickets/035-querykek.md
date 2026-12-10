@@ -9,7 +9,7 @@ jira_overview: PBS-108
 status: fixed
 status_text: Fixed upstream
 article_status: Fixed upstream in `74e2f8f` (PBS-108, #229)
-priority: Medium
+priority: Low
 component: binsrv/storage (storage_core::load_and_validate_binlog_metadata_set)
 reached: `list` / `search_by_*` on an encrypted storage with a keyring that does not hold its KEK (wrong keyring file, KEK removed during a key rotation)
 field_order: Status|Priority|Component|Introduced in|Jira

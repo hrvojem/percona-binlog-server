@@ -8,7 +8,7 @@ jira: PBS-128
 jira_overview: PBS-128
 status: open
 status_text: Open
-priority: High
+priority: Medium
 component: minimysql (network_service)
 reached: A `pull` listener reachable by clients that can open many connections (no login needed), every mode
 ---

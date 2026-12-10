@@ -9,7 +9,7 @@ jira: PBS-70
 jira_overview: PBS-70
 status: open
 status_text: Open
-priority: Medium
+priority: Low
 component: binsrv/gtids
 reached: `search_by_gtid_set`, PREVIOUS_GTIDS_LOG events
 ---

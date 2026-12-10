@@ -8,7 +8,7 @@ jira: PBS-137
 jira_overview: PBS-137
 status: open
 status_text: Open
-priority: Medium
+priority: Low
 component: binsrv (storage_core)
 related: PBS-104, PBS-126
 reached: An encrypted storage that someone can write to without holding the keyring; the next `fetch` / `pull` that resumes its last binlog

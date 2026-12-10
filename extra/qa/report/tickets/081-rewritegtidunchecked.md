@@ -9,7 +9,7 @@ jira_overview: PBS-147
 status: partly
 status_text: Partly fixed (PBS-180)
 article_status: Open; partly fixed by `b626301` (PBS-180)
-priority: High
+priority: Medium
 component: operations (collector_context), binsrv (storage_core), binsrv/events (rewriter, reader_context)
 related: PBS-126 (stored metadata is not authenticated), PBS-137, PBS-141
 reached: GTID mode with `replication.rewrite`; someone who can write the storage (no key needed), or a hostile source / man in the middle

@@ -8,7 +8,7 @@ jira: PBS-123
 jira_overview: PBS-123
 status: open
 status_text: Open
-priority: Medium
+priority: Low
 component: binsrv (main_config), README
 reached: Any deployment upgraded from 0.4.x with an unchanged configuration, in every mode
 field_order: Status|Priority|Component|Introduced in

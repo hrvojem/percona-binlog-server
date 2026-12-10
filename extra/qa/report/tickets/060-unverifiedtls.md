@@ -8,7 +8,7 @@ jira: PBS-134
 jira_overview: PBS-134
 status: open
 status_text: Open
-priority: High
+priority: Low
 component: easymysql (connection), configuration defaults
 reached: Every `fetch` / `pull` without `connection.ssl.mode` set to `verify_identity` (the default has no `ssl` section)
 ---

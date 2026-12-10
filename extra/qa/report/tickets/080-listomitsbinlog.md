@@ -8,7 +8,7 @@ jira: PBS-146, PBS-149
 jira_overview: PBS-146, duplicate PBS-149
 status: open
 status_text: Open
-priority: Medium
+priority: Low
 component: binsrv (storage_core), operations (list, search_by_timestamp, search_by_gtid_set)
 related: PBS-143 (another error that is dropped)
 reached: A stored binlog whose `.json` metadata cannot be parsed (damaged, truncated or edited)

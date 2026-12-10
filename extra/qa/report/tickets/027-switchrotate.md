@@ -9,7 +9,7 @@ jira_overview: PBS-99
 status: fixed
 status_text: Fixed upstream
 article_status: Fixed upstream in `4512b38` (PBS-99)
-priority: High
+priority: Medium
 component: operations (sender_context), binsrv (storage_core)
 related: PBS-42 (sender rework), PBS-86
 reached: A blocking COM_BINLOG_DUMP client of `pull` that is caught up when the collector rotates to a new binlog; loses a binlog from `mysqlbinlog --raw` copies after a source restart

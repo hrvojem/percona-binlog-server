@@ -9,7 +9,7 @@ jira_overview: PBS-142
 status: fixed
 status_text: Fixed upstream
 article_status: Fixed upstream in `ffdaf38` (PBS-142)
-priority: Low
+priority: High
 component: minimysql (network_service, connection_context)
 reached: Any host that can reach the `pull` listener, no login needed
 ---

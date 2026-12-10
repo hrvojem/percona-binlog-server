@@ -8,7 +8,7 @@ jira: PBS-141
 jira_overview: PBS-141
 status: open
 status_text: In progress (Jira)
-priority: High
+priority: Medium
 component: binsrv (storage_metadata), operations (collector_context)
 reached: RESET BINARY LOGS on the source, or pointing `fetch` at a different server (a failover), against an existing storage
 ---

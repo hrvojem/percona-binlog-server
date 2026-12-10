@@ -9,7 +9,7 @@ jira_overview: PBS-105, duplicate PBS-107; fixed by PBS-59
 status: fixed
 status_text: Fixed upstream
 article_status: Fixed upstream in `9989a4a` (PBS-59)
-priority: High
+priority: Low
 component: binsrv/storage (storage_core::purge_binlogs)
 related: PBS-75 (the unsupported concurrent case), PBS-81
 reached: `purge_binlogs` (writer stopped, as documented) when deleting a purged binlog or its metadata fails, or the process is killed during the deletes

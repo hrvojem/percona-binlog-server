@@ -9,7 +9,7 @@ jira_overview: PBS-153
 status: fixed
 status_text: Fixed upstream
 article_status: Fixed upstream in `25cadfc` (PBS-153)
-priority: Low
+priority: Medium
 component: minimysql (network_service)
 related: PBS-119, [[58]]
 reached: A `pull` listener with an `ssl` section on a host with a legacy OpenSSL policy

@@ -8,7 +8,7 @@ jira: PBS-82
 jira_overview: PBS-82
 status: open
 status_text: Open
-priority: High
+priority: Medium
 component: binsrv (s3_storage_backend)
 reached: `fetch` / `pull` with S3 storage and `checkpoint_size` or `checkpoint_interval` set
 ---

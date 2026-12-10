@@ -5,13 +5,16 @@ title: Since PBS-165, a start in GTID mode no longer checks the last binlog's en
 short_title: GTID-mode start no longer checks the last binlog's encryption record
 type: Bug
 component_line: binsrv/storage (rewrite mode start-up) · regression from PBS-165
+jira: PBS-195
+jira_overview: PBS-195
 status: open
 status_text: Open
 priority: Medium
 component: binsrv/storage, operations (collector_context, rewrite mode)
 related: PBS-165, PBS-126, PBS-161, PBS-136, PBS-137
 reached: GTID mode (always rewrite mode), encrypted storage: the last binlog's metadata edited or damaged, or the keyring replaced by one with the same KEK id and other bytes, then `fetch` or `pull` started
-field_order: Status|Priority|Component|Introduced in|Related
+field_order: Status|Priority|Component|Jira|Introduced in|Related
+field.Jira: PBS-195
 field.Introduced in: PBS-165 (`cb2e46c`, `aaa11e9`; merged into `pbt-init` as `7bf911f`)
 ---
 ### Summary

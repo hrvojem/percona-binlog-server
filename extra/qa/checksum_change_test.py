@@ -36,7 +36,7 @@ In GTID mode (rewrite mode) PBS refuses a binlog without checksums ("rewrite
 is supported in gtid replication mode only when all events received from
 the MySQL server have checksums"): 'pull' exits and every later 'fetch' or
 'pull' fails at the same binlog, also after the source is back on CRC32
-(ticket 108).
+(ticket 108, PBS-190).
 
 Uses the helpers of fetch_crash_test.py and pull_replica_test.py. Example:
 

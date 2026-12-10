@@ -4,6 +4,8 @@ anchor: checksumnone
 title: In GTID mode, `SET GLOBAL binlog_checksum = 'NONE'` on the source stops `pull` and leaves PBS unable to fetch past that binlog, even after the source is back on CRC32
 type: Bug
 component_line: operations (collector_context, rewrite mode)
+jira: PBS-190
+jira_overview: PBS-190
 status: open
 status_text: Open
 priority: Medium

@@ -1,7 +1,7 @@
 ---
 number: 111
 anchor: debsuninstallable
-title: The 0.5.0 packages for Ubuntu 22.04 (jammy) and Debian 12 (bookworm) cannot be installed: they depend on a newer libstdc++ and, on bookworm, a newer glibc than the distribution has
+title: The 0.5.0 packages for Ubuntu 22.04 and Debian 12 cannot be installed
 short_title: jammy and bookworm packages cannot be installed
 type: Bug
 component_line: packaging (debian/rules, binlog-server_builder.sh)

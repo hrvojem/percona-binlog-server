@@ -17,6 +17,7 @@ In the Markdown:
 - A bare `PBS-123` becomes a Jira link, except in titles.
 - `@verified …` starts the grey "verified on" note.
 - A block starting with `<` is raw HTML (the two tables).
+- Markdown tables are not supported: they appear as raw `|` text. Use a list, or a raw HTML table.
 
 Each ticket's status is one of:
 

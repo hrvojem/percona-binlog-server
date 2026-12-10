@@ -551,7 +551,8 @@ dump; then 300 random connections (`--connections`, `--seed`). After each it
 requires `pull` to run, to serve a new login within 10 s and to stay under
 1 GiB. 31 of 43 cases pass on 2026-11-16, the random phase included. Three
 failures are new: one COM_QUERY of 16 MB keeps every client waiting for 25 s
-(3 s with the release build; ticket 74, PBS-156), and a heartbeat period of 1 ns or
+(3 s with the release build; ticket 74, PBS-156; about 2 s since the switch
+to Boost.Regex in `dd29e75`, so `query_max_frame` now passes), and a heartbeat period of 1 ns or
 1,000 ns makes an idle dump send and log thousands of heartbeats a second
 (ticket 75, PBS-155). The other nine are ticket 72 (PBS-140) again, with other statements: any
 run of 40,000 or more characters that one of the handshake patterns matches
@@ -571,11 +572,20 @@ allowed); `heartbeat_version_follows_dump_flag` requires HEARTBEAT_LOG_EVENT
 with it (the heartbeat cases above count both types alike and send no
 flag); `regex_after_line_feed` sends a handshake statement on the second
 line of another statement (`SELECT 1\nSET NAMES utf8mb4`), which must not
-get OK. All four are expected to fail (from the code at upstream `ffdaf38`; not yet run): a position below
+get OK. All four fail in the nightly as known failures (2026-12-09): a position below
 4, beyond the end or inside an event ends with a closed connection, EOF or
 a dump that waits (only an unknown binlog gets ER 1236 since PBS-120;
 Tomislav PBT-037), heartbeats are always type 41 (PBT-048), and since
 `dd29e75` (PBS-140) Boost.Regex lets `^` match after a line feed (PBT-095).
+
+Two cases (2026-12-10) send the 16 MB frame of `query_max_frame` as lines
+that each begin like a handshake statement, on which `^` matches at every
+line: `query_max_frame_set_lines` (`SET \n` lines) still keeps other clients
+waiting for 12.7 s with the debug build (2.6 s with the release build) and is
+a known failure of ticket 74; `query_max_frame_heartbeat_lines`
+(`SET @source_heartbeat_period \n`) takes 4.6 s and passes. No input tried
+makes Boost.Regex give up, so the `handshake query matching aborted` warning
+PBS-140 added is never logged (`COVERAGE_GAPS.md`, 2026-12-10).
 
 With `--tls` (2026-11-16) `pull` gets the MTR certificate and every login
 and command goes inside TLS; five cases are added: MySQL frames split
@@ -2158,8 +2168,35 @@ server rather than starting one.
   `<target> <case pattern>  ticket N: ...`, where a case is
   `<target>/<signature>` (see [`../../fuzz/README.md`](../../fuzz/README.md)).
 
+- **`tsan.supp`** — ThreadSanitizer suppressions for the `tsan_gcc14`
+  property cases (`TSAN_OPTIONS=suppressions=...`): races the AWS SDK reports
+  between its own event-loop threads, which TSan does not model. Our code is
+  still checked.
+
 The setup script's `nightly` step installs these under `$WS/nightly` and adds a
 crontab entry (`NIGHTLY_CRON`, default `30 1 * * *`).
+
+## Release packages — `packaging/`
+
+Ad hoc, not part of the nightly. `pkgdriver.sh` starts one clean LXD
+container per target (Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13,
+Oracle Linux 8 and 9, CentOS Stream 10, Amazon Linux 2023), copies the
+matching package of a release into it and runs `pkgtest.sh <deb|rpm>
+<package>` there. `pkgtest.sh` installs the package without and with the
+Percona repository and records what each install needs. It then lists the
+installed files, missing libraries (`ldd`), any systemd unit and service
+user, the configuration file's mode and owner, and whether the shipped
+configuration loads. It smoke-tests `fetch`, `list` and `mysqlbinlog`
+against a Percona Server 8.4 in the same container (with `binlog_server`
+and `binlog_server-debug`). Last, it removes the package, reinstalls it
+(a changed configuration must survive) and purges it. Each target writes
+`key=value` lines to `~/ws/pkg-<version>/results/<target>.txt`.
+
+Needs `sudo` and an initialized LXD. Put the packages (the artifacts of the
+upstream Packages workflow run for the release tag) and `pkgtest.sh` in
+`~/ws/pkg-0.5.0` first; the version is in the script. On test-infra LXD was
+installed only for the 0.5.0 check on 2026-12-10 and removed afterwards.
+Findings: tickets 111-114.
 
 ## Setting up a new machine
 
@@ -2241,9 +2278,10 @@ replay a failure, and a per-test rundown are documented in
 ## Coverage
 
 [`COVERAGE_GAPS.md`](COVERAGE_GAPS.md) records the last line and branch
-coverage measurement of `src/` (2026-11-03: 90.0% of lines and 80.3% of
-branches over the unit, property, MTR 8.4 and QA layers; 91.0% with every
-layer), how it was taken, and a table of the code
+coverage measurements of `src/`, newest first (2026-12-10, after the 0.5.0
+merge: 92.7% of lines, 93.1% of functions and 83.9% of branches over the
+unit, property, MTR 8.4 and nightly QA layers; 2026-11-03: 90.0% of lines),
+how they were taken, and a table of the code
 no test reaches yet, each with the cheapest kind of test that would. It is
 measured with a gcov build in its own tree (`~/ws/build_coverage.sh`,
 `~/ws/run_coverage.sh`); see the document for the steps and for the pitfalls

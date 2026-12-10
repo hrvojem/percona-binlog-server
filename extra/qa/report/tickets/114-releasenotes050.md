@@ -1,7 +1,7 @@
 ---
 number: 114
 anchor: releasenotes050
-title: The 0.5.0 release notes overstate three fixes, leave out binlog encryption and two bug fixes, and list no known issues
+title: The 0.5.0 release notes need corrections and a known-issues section
 short_title: 0.5.0 release notes: overstated fixes, missing entries, no known issues
 type: Improvement
 component_line: release notes (packaging/debian/changelog, packaging/rpm/binlog-server.spec)

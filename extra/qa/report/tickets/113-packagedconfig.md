@@ -1,7 +1,7 @@
 ---
 number: 113
 anchor: packagedconfig
-title: The packaged `main_config.json` does not load as shipped, is world-readable in the .deb packages although it holds the listener password, and the packages create no directory, user or service for it
+title: The packaged configuration file does not load as shipped
 short_title: Packaged sample configuration unusable as shipped, world-readable in .debs
 type: Bug
 component_line: packaging (debian/rules, rpm spec), main_config.json

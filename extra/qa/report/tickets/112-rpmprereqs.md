@@ -1,7 +1,7 @@
 ---
 number: 112
 anchor: rpmprereqs
-title: The 0.5.0 RPMs for Oracle Linux 8 and Amazon Linux 2023 install only after undocumented steps (EPEL and a disabled `mysql` module on EL8, an upgrade to the latest release on AL2023), and nothing documents how to install any package
+title: The 0.5.0 packages for Oracle Linux 8 and Amazon Linux 2023 need undocumented setup steps
 short_title: EL8 and AL2023 RPMs need undocumented setup; no install documentation
 type: Bug
 component_line: packaging (rpm spec), documentation

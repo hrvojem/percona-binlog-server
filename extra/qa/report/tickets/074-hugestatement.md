@@ -23,6 +23,8 @@ The listener searches a COM_QUERY statement with four regular expressions (`netw
 2. The answer, `ERR 1064 Syntax error`, comes after 25 to 26 s with the debug build, 132 s with the ASan build and 3.2 s with the release build. A second client that tries to log in meanwhile waits the same time.
 3. No crash and no memory growth. Statements of 1 MB delay other logins in proportion.
 
+Since PBS-140 replaced std::regex with Boost.Regex (upstream `dd29e75`), the `x` statement is answered after about 2 s with the debug build and 0.6 s with the release build. The stall is still there, and depends on the text: a statement of `SET \n` lines, on which `^` matches at every line, keeps other clients waiting 12.7 s with the debug build and 2.6 s with the release build. Lines of `SET @source_heartbeat_period \n` take 4.6 s and 0.6 s (2026-12-10, both builds of that night's nightly, position mode).
+
 The empty frame that must follow a frame of exactly 0xFFFFFF bytes is not read as its continuation: the session is closed on it.
 
 ### Impact
@@ -41,6 +43,8 @@ A statement longer than any handshake statement is refused at once, without bein
 
 ### Tests
 
-`extra/qa/listener_command_fuzz_test.py`, case `query_max_frame` (added in `732410b`; Wednesdays in the nightly, debug build), listed in `extra/qa/nightly/qa_known_failures.txt`. It fails when another client waits more than 10 s, so it fails with the debug and ASan builds and passes with the release build, where the stall is 3.2 s.
+`extra/qa/listener_command_fuzz_test.py`, case `query_max_frame` (added in `732410b`; Wednesdays in the nightly, debug build), listed in `extra/qa/nightly/qa_known_failures.txt`. It fails when another client waits more than 10 s. With std::regex it failed with the debug and ASan builds and passed with the release build (3.2 s). Since the switch to Boost.Regex it passes with the debug build too ("KNOWN PASSED" in the nightly of 2026-12-09, 1.8 s).
 
-@verified Verified on Linux (Ubuntu 24.04, GCC 14, the nightly's debug build of 2026-11-15, `pbt-init` @ `732410b`, upstream main @ `2b18690`) with MySQL 8.4.8, 2026-11-16; also the ASan and release builds of the same night, in position and GTID mode. That every pattern is tried at every character is from the code, not profiled.
+Cases `query_max_frame_set_lines` and `query_max_frame_heartbeat_lines` (added 2026-12-10) send the same frame as lines that begin like a handshake statement. `query_max_frame_set_lines` still fails with the debug build (12.7 s) and is listed as a known failure. None of the three statements makes Boost.Regex give up, so the `handshake query matching aborted` warning that PBS-140 added is not logged; no input tried has reached it (see `extra/qa/COVERAGE_GAPS.md`, 2026-12-10).
+
+@verified Re-measured on 2026-12-10 with Boost.Regex (the debug and release builds of the nightly of 2026-12-10, `pbt-init` @ `c87e12e`, `src/` as in `753a385`). Verified on Linux (Ubuntu 24.04, GCC 14, the nightly's debug build of 2026-11-15, `pbt-init` @ `732410b`, upstream main @ `2b18690`) with MySQL 8.4.8, 2026-11-16; also the ASan and release builds of the same night, in position and GTID mode. That every pattern is tried at every character is from the code, not profiled.

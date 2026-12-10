@@ -44,6 +44,12 @@ an acceptable answer to any of the inputs. Three groups of cases:
   it is answered other clients log in; the longest wait of one of them must
   stay below --max-wait (every pattern is tried at every character of the
   statement, on the one thread that serves all clients).
+- 'query_max_frame_set_lines', 'query_max_frame_heartbeat_lines': the same
+  with a statement of lines that each start like a handshake statement
+  ('SET \\n', 'SET @source_heartbeat_period \\n'), on which '^' matches at
+  every line. They show whether near matches stall the listener longer than
+  plain text does; no input found so far makes Boost.Regex give up
+  (the 'handshake query matching aborted' warning of PBS-140).
 - 'max_frames_repeated': five frames of 0xFFFFFF bytes with an unknown
   command byte on one connection.
 - 'heartbeat_<period>ns_blocking_dump': a heartbeat period of 0, 1, 1,000
@@ -877,6 +883,27 @@ def max_frame_case(ctx: Context, payload: bytes) -> dict:
 
 def case_query_max_frame(ctx: Context) -> dict:
     return max_frame_case(ctx, com_query(b"x" * (MAX_FRAME - 1)))
+
+
+def lines_statement(line: bytes) -> bytes:
+    """A statement of MAX_FRAME - 1 bytes made of 'line' repeated."""
+    return (line * ((MAX_FRAME - 1) // len(line) + 1))[:MAX_FRAME - 1]
+
+
+def case_query_max_frame_set_lines(ctx: Context) -> dict:
+    """As query_max_frame, but every line starts like a handshake statement
+    ('SET \\n' over and over): '^' matches at each line, so every pattern
+    gets past '^\\s*SET' at every line before it fails. On 2026-12-10 this
+    stalled other clients 3 to 6 times as long as the 'x' statement
+    (debug build 12.7 s against 2.1 s, release 2.6 s against 0.6 s)."""
+    return max_frame_case(ctx, com_query(lines_statement(b"SET \n")))
+
+
+def case_query_max_frame_heartbeat_lines(ctx: Context) -> dict:
+    """As query_max_frame_set_lines, with lines that fail only at the '='
+    of the heartbeat pattern ('SET @source_heartbeat_period \\n')."""
+    return max_frame_case(
+        ctx, com_query(lines_statement(b"SET @source_heartbeat_period \n")))
 
 
 def case_max_frames_repeated(ctx: Context) -> dict:
@@ -2491,6 +2518,9 @@ def all_cases(args) -> list:
         ("regex_short_runs", case_regex_short_runs),
         ("regex_after_line_feed", case_regex_after_line_feed),
         ("query_max_frame", case_query_max_frame),
+        ("query_max_frame_set_lines", case_query_max_frame_set_lines),
+        ("query_max_frame_heartbeat_lines",
+         case_query_max_frame_heartbeat_lines),
         ("max_frames_repeated", case_max_frames_repeated)]
     cases += [(f"heartbeat_{period}ns_blocking_dump",
                heartbeat_dump_case(period))

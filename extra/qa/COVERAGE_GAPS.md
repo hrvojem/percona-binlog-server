@@ -1,5 +1,56 @@
 # Coverage gaps
 
+## 2026-12-10: after the merge of 0.5.0 (`753a385`)
+
+Measured at `753a385` (`src/` as in upstream `6924845`, the 0.5.0
+release) with the same method: unit tests, the property tests with their S3
+variants, MTR 8.4.8 and the QA stage (48 rotation harnesses, day 9).
+92.7 % of lines (11,726 of 12,648), 93.1 % of functions (2,331 of
+2,503), 83.9 % of branches (6,144 of 7,326), against 92.3 / 92.9 / 82.6
+on 2026-11-23. Output on the QA host: `~/ws/merge-logs/cov4.txt`,
+`cov4-summary.json`, `cov4-detail.json`, `cov4-html/`,
+`cov4-qa-summary.txt`.
+
+Code changed since `89cee1e` (PBS-140, 142, 153, 155, 160, 165 parts 1–2,
+180 and 132; 648 lines added in `src/`): 145 of its 149 executable lines
+are reached. Not reached:
+
+- `minimysql/network_service.cpp:1090-1093`: the `boost::regex_error`
+  catch that PBS-140 added around the handshake query patterns. The
+  100,000-space statement of PBS-140 now matches without an error, so no
+  test makes Boost.Regex give up. A statement built to exceed its
+  complexity limit against one of the patterns would reach it; the
+  expected result is a warning and the "unknown statement" reply, with
+  `pull` still serving.
+- `minimysql/network_service.cpp:1329-1330` (PBS-153): `set_options`
+  failing on the listener's SSL context. Not reachable without a
+  broken OpenSSL; no test planned.
+- Untaken branches in the new code: the `is_empty_unsafe()` side of the
+  timestamp range in `storage_core.hpp:163` (PBS-132; a storage with no
+  binlog never asks for it), one side of the empty-password check in
+  `connection_context.cpp:124` (PBS-142), and `assert`s in the
+  transaction dependency translator and `collector_context.cpp:545`
+  (PBS-180) that never fail.
+
+Elsewhere, `util/byte_span_inserters.hpp` (+20) and
+`byte_span_extractors.hpp` (+7) have more unreached lines only because
+PBS-180's translator instantiates their templates for more types: the
+new lines are the "does not fit" returns of the `_checked` variants,
+which the callers size away. `util/mixin_exception_adapter.hpp` (+18),
+`exception_location_helpers.hpp` (+12), `easymysql/connection.cpp` (+8)
+and `gtids/gtid_set.cpp` (+5) gained reached lines from the harnesses
+added since 2026-11-23.
+
+Test results of the coverage build: MTR failed the same 9 tests as the
+nightly. The QA stage had 2 failures the nightly has not had:
+`pull_tls_test/position/no_ssl_plain_client` (the first case of the
+harness: the client found neither binlog, probably because `pull` had not
+fetched them yet) and
+`damaged_binlog_consumers_test/gtid/S2_gtid_other_uuid_keyless/C5_search_by_timestamp`
+(answers compared at one-second boundaries). Both depend on timing and
+the coverage build is several times slower; not filed. If either shows
+up in a nightly, it needs a closer look.
+
 ## 2026-11-23: follow-up tests for the 2026-11-18 gaps
 
 Measured again on 2026-11-23 at `89cee1e` (upstream PBS-150 merged; the

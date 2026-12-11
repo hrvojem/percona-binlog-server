@@ -1188,9 +1188,11 @@ if want qa || want rotation; then
       pull_replica_test_mts)
         # multi-threaded replicas of pull (WRITESET dependencies, ordered
         # and unordered commits; cases '<mode>/<config>', debug build,
-        # about 10 min)
+        # about 10 min). The case directories carry the mode already; a
+        # longer workdir puts the source's mysqld.sock of position/
+        # mts4-unordered past the 107 characters a socket path may have
         qa_run pull_replica_test "pull_replica_test ($mode, MTS)" \
-          "${common[@]}" --cases mts --workdir "$out/qa/mts-$mode" \
+          "${common[@]}" --cases mts --workdir "$out/qa/mts" \
           --port $((QA_PORT + 1520)) --timeout 2400 ;;
       source_change_test_gtid_mode)
         # gtid_mode walked OFF..ON and back while pull runs (8 min)

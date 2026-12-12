@@ -963,7 +963,8 @@ if want qa || want rotation; then
       metadata_tamper_test)
         # the metadata of an encrypted storage edited between two fetch
         # runs, one member at a time: the encryption record, sizes, GTID
-        # sets, the index, metadata.json (82 cases, about 4 min; 84 in GTID
+        # sets, the index, metadata.json, stray binlog files (85 cases,
+        # about 4 min; 87 in GTID
         # mode, about 9 min: a rewrite-mode storage, served by pull for its
         # plaintext)
         qa_run metadata_tamper_test "metadata_tamper_test ($mode)" \
@@ -1027,7 +1028,7 @@ if want qa || want rotation; then
       rewrite_attack_test)
         # GTID mode with replication.rewrite: a hostile source, edits of
         # the stored metadata, kills; judged by the stored GTID stream and
-        # a replica of pull (49 cases, about 7 min)
+        # a replica of pull (52 cases, about 8 min)
         qa_run rewrite_attack_test "rewrite_attack_test ($mode)" \
           "${common[@]}" --workdir "$out/qa/rw-$mode" \
           --port $((QA_PORT + 800)) --timeout 1500 ;;

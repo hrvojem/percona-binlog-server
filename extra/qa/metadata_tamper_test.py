@@ -54,7 +54,8 @@ they are. Cases:
   edit): one stored field is edited at a time - each member of the last
   binlog's metadata (size, GTID sets, timestamps, last_sequence_number,
   version, every member of the encryption record, unknown members, the
-  whole file), 'binlog.index' and 'metadata.json'. The 'gcm_*' cases run
+  whole file), 'binlog.index', 'metadata.json', and a stray binlog file
+  after the last one. The 'gcm_*' cases run
   with an AES-256-GCM KEK, whose wrapped file key has a tag. After the edit
   'list', 'fetch' and 'list' run, and:
     (a) no command may die on a signal or a sanitizer report, exit with
@@ -73,6 +74,11 @@ they are. Cases:
         'mysqlbinlog --read-from-remote-server --raw' dumps every binlog,
         each of which must be a prefix of the source's; and the fetch must
         have stored something of what the source got.
+    (g) the 'stray_*' cases only: a data file holding only the binlog magic
+        and listed nowhere, 1, 2 or 9 sequence numbers after the last
+        binlog, must not stop fetch: fetch must exit 0 and remove it, as
+        the start-up recovery does for the next name (an interrupted
+        rotation). Further ahead it is refused for good (PBS-201).
   A failed case names the invariants in 'failed_invariants', with the
   numbers in 'why'.
 
@@ -1334,6 +1340,38 @@ def data_iv(environment) -> str:
 
 
 # name -> {"edit": ..., and optionally "workload", "check", "kek", "modes"}
+def stray_binlog(ahead: int, description: str):
+    """An edit that adds a data file holding only the binlog magic 'ahead'
+    sequence numbers after the last binlog, with no metadata and no index
+    entry: what an interrupted rotation leaves (ahead 1), or the same for a
+    name that does not follow the last one (PBS-201). The start-up recovery
+    removes the first; the second stops every later 'fetch' and 'pull'
+    with "storage contains an object that is not referenced in the binlog
+    index"."""
+    def edit(environment) -> str:
+        base, number = environment.tail.rsplit(".", 1)
+        name = f"{base}.{int(number) + ahead:0{len(number)}d}"
+        environment.put(name, b"\xfebin")
+        environment.stray = name
+        return f"{name}: 4 bytes (the binlog magic), not indexed: " \
+            f"{description}"
+    return edit
+
+
+def stray_check(environment, result, after, plain_after, violation) -> None:
+    """A file left by an interrupted binlog creation must not keep the
+    storage from being used: fetch must succeed and remove it."""
+    if result["fetch"]["exit"] != 0:
+        violation("g", f"fetch exited {result['fetch']['exit']} with "
+                  f"{environment.stray} in the storage: "
+                  f"{result['fetch']['message'][:160]}")
+    elif environment.stray in after and environment.stray not in \
+            environment.binsrv.indexed_binlogs():
+        # in GTID mode the next binlog fetch opens may take the same name
+        violation("g", f"fetch exited 0 but left {environment.stray} "
+                  f"outside binlog.index")
+
+
 SWEEP = {
     "control": {"edit": lambda environment: "none"},
     "size": {"edit": size_edit, "workload": size_workload,
@@ -1532,6 +1570,14 @@ SWEEP = {
         "encryption", "none", "not a format")},
     "storage_version_changed": {"edit": storage_member("version", 2,
                                                        "another one")},
+    # -- a binlog file left by an interrupted rotation
+    "stray_next_binlog": {"edit": stray_binlog(
+        1, "the next name, as an interrupted rotation leaves it"),
+        "check": stray_check},
+    "stray_gap_binlog": {"edit": stray_binlog(
+        2, "one name skipped (PBS-201)"), "check": stray_check},
+    "stray_far_binlog": {"edit": stray_binlog(
+        9, "eight names skipped (PBS-201)"), "check": stray_check},
 }
 
 

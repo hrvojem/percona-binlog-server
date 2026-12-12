@@ -165,6 +165,11 @@ rotation_* - what decides when a new file starts, and the name limit.
                              of a binlog may start at or beyond file_size
                              (Tomislav PBT-076: after a reconnect the first
                              transaction is appended whatever the size)
+  rotation_across_reconnects the same with one 'pull' whose connection to
+                             the source is killed on the source before each
+                             transaction (PBS-202: a reconnect inside one
+                             process continues the open binlog whatever
+                             its size)
 
 config_* - settings no other case uses.
   config_verify_checksum_off 'replication.verify_checksum' false (every
@@ -611,21 +616,26 @@ class PullSession:
             result["files"][path.name] = path.read_bytes()
         return result
 
-    def close(self) -> dict:
-        """How 'pull' ended: 'exit' is None if it was still serving."""
+    def close(self, wait: float = 2) -> dict:
+        """How 'pull' ended: 'exit' is None if it was still serving. After
+        SIGTERM it gets 'wait' seconds before SIGKILL."""
         code = self.process.poll()
+        killed = False
         if code is None:
             self.process.send_signal(signal.SIGTERM)
             try:
                 # with an idle source 'pull' may take up to
                 # connection.read_timeout to notice (ticket 43, PBS-116)
-                self.process.wait(timeout=2)
+                self.process.wait(timeout=wait)
             except subprocess.TimeoutExpired:
+                killed = True
                 self.process.kill()
                 self.process.wait()
         self.stderr.close()
         text = self.stderr_path.read_text(errors="replace")
         result = {"exit": code, "sanitizer": sanitizer_markers(text)}
+        if killed:
+            result["killed_after_seconds"] = wait
         if result["sanitizer"] or code not in (None, 0, 1):
             report = self.binsrv.workdir.parent / \
                 f"abnormal-{self.label}-pull.txt"
@@ -1846,8 +1856,17 @@ def run_rotation_across_fetch_runs(name: str) -> dict:
     problems += verdict["problems"]
     if verdict["missing"]:
         problems.append(f"the storage lacks {short(verdict['missing'])}")
-    # a transaction may start at or beyond file_size only as the first one
-    # of its binlog (when the preamble alone reaches file_size)
+    problems += late_transactions(verdict, file_size, result,
+                                  f"after {runs} fetch runs of one "
+                                  f"transaction each")
+    return finish(result, problems)
+
+
+def late_transactions(verdict: dict, file_size: int, result: dict,
+                      how: str) -> list:
+    """A transaction may start at or beyond file_size only as the first one
+    of its binlog (when the preamble alone reaches file_size). Records the
+    stored binlog sizes in 'result'."""
     late = []
     for object_name, data in sorted(verdict["plain"].items()):
         try:
@@ -1861,13 +1880,91 @@ def run_rotation_across_fetch_runs(name: str) -> dict:
     result["binlog_sizes"] = {object_name: len(content) for
                               object_name, content in
                               verdict["plain"].items()}
-    if late:
-        problems.append(
-            f"{len(late)} transaction(s) start at or beyond file_size "
+    if not late:
+        return []
+    return [f"{len(late)} transaction(s) start at or beyond file_size "
             f"({file_size}) in a binlog that already holds a transaction "
-            f"({', '.join(late[:4])}): after {runs} fetch runs of one "
-            f"transaction each the storage has "
-            f"{len(result['binlog_sizes'])} binlog(s)")
+            f"({', '.join(late[:4])}): {how} the storage has "
+            f"{len(result['binlog_sizes'])} binlog(s)"]
+
+
+def dump_connections() -> list:
+    """The source's ids of the replication connections ('Binlog Dump' and
+    'Binlog Dump GTID')."""
+    return harness.SERVER.sql(
+        "SELECT ID FROM information_schema.processlist WHERE COMMAND "
+        "LIKE 'Binlog Dump%'").split()
+
+
+def run_rotation_across_reconnects(name: str) -> dict:
+    """As rotation_across_fetch_runs, but one 'pull' runs throughout and
+    its connection to the source is killed on the source before every
+    transaction (a source restart, a network blip or a failover would do
+    the same). Since PBS-165 a new process always opens a new binlog, but
+    a reconnect inside the same process continues the open binlog
+    (collector_context::can_continue_current_binlog()) and the first
+    transaction after it is appended whatever the size (PBS-202)."""
+    binsrv = harness.BINSRV
+    harness.SERVER.reset()
+    binsrv.reset()
+    file_size = 1024
+    # pull stops on SIGTERM only when its read from the source times out
+    # (ticket 43, PBS-116): a short timeout lets it stop cleanly and write
+    # the last transaction
+    read_timeout = binsrv.read_timeout
+    binsrv.read_timeout = 5
+    try:
+        config = make_config("1K", False)
+    finally:
+        binsrv.read_timeout = read_timeout
+    result = {"case": name, "file_size": file_size}
+    problems = []
+    runs = 8
+    session = PullSession(config, name)
+    reconnects = []
+    try:
+        if not session.listening:
+            raise harness.Failure("pull did not start listening")
+        insert_many("RECONNECT0MARKER", 1, 6)
+        time.sleep(1.5)
+        for run in range(1, runs):
+            before = dump_connections()
+            for connection in before:
+                harness.SERVER.sql(f"KILL {connection}")
+            # pull notices at once and connects again after idle_time (1 s)
+            deadline = time.monotonic() + 20
+            after = []
+            while time.monotonic() < deadline:
+                after = [connection for connection in dump_connections()
+                         if connection not in before]
+                if after or session.process.poll() is not None:
+                    break
+                time.sleep(0.2)
+            reconnects.append(bool(after))
+            if not after:
+                problems.append(f"pull did not connect again after kill "
+                                f"{run}")
+                break
+            insert_many(f"RECONNECT{run}MARKER", 1, 6)
+            time.sleep(1.5)
+    finally:
+        result["pull"] = session.close(wait=15)
+    result["reconnects"] = sum(reconnects)
+    if "killed_after_seconds" in result["pull"]:
+        problems.append("pull did not stop within 15 s of SIGTERM")
+    if result["pull"]["exit"] is not None:
+        problems.append(f"pull stopped (exit {result['pull']['exit']}): "
+                        f"{result['pull'].get('error', '')}")
+    if result["pull"].get("sanitizer"):
+        problems.append(f"pull: {result['pull']['sanitizer']}")
+    verdict = judge(config, False, name)
+    result.update(verdict["facts"])
+    problems += verdict["problems"]
+    if verdict["missing"]:
+        problems.append(f"the storage lacks {short(verdict['missing'])}")
+    problems += late_transactions(verdict, file_size, result,
+                                  f"after {result['reconnects']} reconnects "
+                                  f"of one pull, one transaction each")
     return finish(result, problems)
 
 
@@ -1926,6 +2023,7 @@ CASES.update({
     "rotation_large_transaction": run_rotation_large_transaction,
     "rotation_sequence_limit": run_rotation_sequence_limit,
     "rotation_across_fetch_runs": run_rotation_across_fetch_runs,
+    "rotation_across_reconnects": run_rotation_across_reconnects,
     "config_verify_checksum_off": run_config_verify_checksum_off,
 })
 

@@ -112,6 +112,7 @@ PBT030 = "Tomislav PBT-030"
 PBT029 = "Tomislav PBT-029"
 PBT036 = "Tomislav PBT-036"
 PBS160 = "ticket 52 (PBS-160)"
+PBS193 = "PBS-193"
 DOC = "README (doc error)"
 
 # ---------------------------------------------------------------------------
@@ -683,7 +684,8 @@ def expect_keyring_loaded(outcome, case_dir):
 
 class Case:
     def __init__(self, name, expect, build, readme="", effect=None,
-                 ticket=None, list_only=False, fetch_only=False, note=""):
+                 ticket=None, list_only=False, fetch_only=False, note="",
+                 rejection=None):
         self.name = name
         self.expect = expect        # ACCEPT, REJECT or None (record)
         self.build = build          # case_dir -> config (dict / str / bytes)
@@ -693,6 +695,18 @@ class Case:
         self.list_only = list_only  # fetch does more (logger): list decides
         self.fetch_only = fetch_only  # list does not use it: fetch decides
         self.note = note
+        self.rejection = rejection  # message -> problem or None (REJECT)
+
+
+def names_value(value: str):
+    """A refusal must name the value that was refused, so that a mistyped
+    value can be found (PBS-193: an unknown cipher is reported as 'only CTR
+    mode is supported')."""
+    def check(message):
+        if value.lower() not in message.lower():
+            return f"the error does not name '{value}': {message[:160]}"
+        return None
+    return check
 
 
 def misspelled(name: str) -> str:
@@ -989,13 +1003,14 @@ def rule_cases(args, readme: Readme) -> list:
     cases = []
 
     def add(name, expect, mutate, anchor, needs=(), effect=None,
-            ticket=None, fetch_only=False, note=""):
+            ticket=None, fetch_only=False, note="", rejection=None):
         def build(case_dir):
             config = base_config(case_dir, args, needs)
             mutate(config, case_dir)
             return config
         cases.append(Case("rule/" + name, expect, build, readme.ref(anchor),
-                          effect, ticket, fetch_only=fetch_only, note=note))
+                          effect, ticket, fetch_only=fetch_only, note=note,
+                          rejection=rejection))
 
     conn = "you should specify either `<connection.host>` / " \
            "`<connection.port>` pair or single `<connection.dns_srv_name>`"
@@ -1095,9 +1110,14 @@ def rule_cases(args, readme: Readme) -> list:
         add("encryption/cipher_" + cipher.lower(), expect,
             lambda c, d, cipher=cipher: c["storage"]["encryption"].update(
                 cipher=cipher), ctr, needs=("encryption",), note=note)
-    add("encryption/cipher_unknown", REJECT,
-        lambda c, d: c["storage"]["encryption"].update(cipher="FOO-256-CTR"),
-        ctr, needs=("encryption",))
+    for label, cipher in (("unknown", "FOO-256-CTR"),
+                          ("misspelled", "AREA-128-CTR")):
+        add(f"encryption/cipher_{label}", REJECT,
+            lambda c, d, cipher=cipher: c["storage"]["encryption"].update(
+                cipher=cipher), ctr, needs=("encryption",),
+            ticket=PBS193, rejection=names_value(cipher),
+            note="a CTR-mode name OpenSSL does not know: the error must "
+                 "name it, not say that only CTR mode is supported")
     add("encryption/cipher_lower_case", None,
         lambda c, d: c["storage"]["encryption"].update(cipher="aes-256-ctr"),
         ctr, needs=("encryption",),
@@ -1579,6 +1599,12 @@ def run_case(runner: Runner, case: Case) -> dict:
         problem = case.effect(outcome, case_dir)
         if problem:
             problems.append(problem)
+    if case.rejection is not None and decided == REJECT:
+        for command in ("list", "fetch"):
+            message = outcome.get(f"{command}_message")
+            problem = case.rejection(message) if message else None
+            if problem:
+                problems.append(f"{command}: {problem}")
     if case.expect is None:
         result["recorded_only"] = True
     if case.note:

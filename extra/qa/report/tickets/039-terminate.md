@@ -4,7 +4,7 @@ anchor: terminate
 title: A dump from a position inside an event terminates the whole `pull` process
 type: Bug
 component_line: crash · binsrv (indexed_event_block), replication source
-jira: PBS-112
+jira: PBS-112, PBS-200
 jira_overview: PBS-112
 status: partly
 status_text: Partly fixed (PBS-112)
@@ -14,7 +14,7 @@ component: binsrv (indexed_event_block), operations (sender_single_file_context)
 related: PBS-73
 reached: Any COM_BINLOG_DUMP to `pull` whose position is not at an event boundary (a mistyped or foreign position), or a corrupted stored binlog
 field_order: Status|Priority|Component|Jira|Introduced in|Related
-field.Jira: PBS-112
+field.Jira: PBS-112, PBS-200
 field.Introduced in: `c31c880` (PBS-29 part 1)
 ---
 ### Summary
@@ -63,5 +63,9 @@ Tests: `GtidModeRejectsDamagedTransactionsCleanly` (property, `sender_context_pr
 Upstream `dd136e5` ("PBS-68 PBS-112 bug: Remove noexcept from functions that may throw on malformed event data", #232) removed `noexcept` from `indexed_event_block::extract_event_size_internal()`, the first suggested fix. A dump from a position inside an event now fails only its own session, and `pull` keeps running. On `pbt-init` @ `110a392` and in the nightlies of 2026-11-09 to 2026-11-11, `rs_misaligned_dump_position` passes on MySQL 8.0.45, 8.4.8 and 9.7.2, and `ReplicationSourceSurvivesAnyDumpPosition`, `IndexedEventBlockIndexesOnlyCompleteEvents`, `GtidModeRejectsDamagedTransactionsCleanly` and `GtidModeSkipsATooLongTransactionWithoutTerminating` pass in the debug, ASan and release builds.
 
 Still open: the dump is not refused. When the bytes at the requested position happen to form a valid-looking event header, they are streamed as an event; from position 20, 16 bytes into the FORMAT_DESCRIPTION, the client receives bytes from inside that event as an event of its own. MySQL refuses such a position with ER 1236. `MisalignedDumpPositionNeverStreamsGarbage` still fails in every build (a known failure in the nightly). The second suggested fix, checking the requested position against the event boundaries before streaming, would close it.
+
+### Update (2026-12-12): the missing ER 1236 filed as PBS-200
+
+PBS-200 (filed 2026-12-10) reports the open part above together with dumps from a position past the end of a binlog: in both cases `pull` closes the connection where MySQL answers ER 1236, so a MySQL replica keeps reconnecting instead of stopping with an error. The nightly has caught both since Tomislav's PBT-037 was ported: `listener_command_fuzz_test` cases `binlog_dump_error_past_end` and `binlog_dump_error_inside_event` (plain and TLS) and `listener_differential_test` `binlog_dump_errors*` are known failures, now listed under PBS-200.
 
 @verified Verified on Linux (Ubuntu 24.04, GCC 14, debug build) after merging upstream main @ `c31c880`, with both property tests and end to end with `mysqlbinlog` 8.4.8 against `pull`. Confirmed in the release build (`release_gcc14`, with `NDEBUG`) by the nightly of 2026-10-27 on `pbt-init` @ `66b3d30`: `MisalignedDumpPositionNeverStreamsGarbage`, `IndexedEventBlockIndexesOnlyCompleteEvents` and `ReplicationSourceSurvivesAnyDumpPosition` abort with the same `terminate called … invalid event code in event header` (SIGABRT). Before `c31c880`, the release build streamed a cut event or ran out of memory instead (PBS-73).

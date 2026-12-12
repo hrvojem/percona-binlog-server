@@ -466,10 +466,10 @@ shadow_test */s3_pause  ticket 98 (PBS-176): the link to the S3 server silent fo
 shadow_test gtid/quiet  ticket 94 (PBS-167): the last transaction followed by silence is not written within the 1 s checkpoint_interval; in rewrite mode not even the source's ROTATE after it makes PBS write it (the event is skipped), only the reconnect after read_timeout does
 source_reply_test */binlog_open_reset  ticket 47 (PBS-121): a connection reset right before the binlog dump is logged only as 'fetching binlog events loop did not reach EOF'
 final_flush_test */query/search_by_timestamp/binlog_without_events*  PBS-182 (Tomislav PBT-031): a binlog without events (fetch ended right after the source's rotation: the binlog magic only, time range the 1970 epoch) is in every search_by_timestamp answer, and once it is the only binlog a time before everything gets "success" instead of "Timestamp is too old" (select_records_by_timestamp breaks only on a min_timestamp greater than the time, search_helpers.cpp:75)
-listener_command_fuzz_test */binlog_dump_error_past_end  Tomislav PBT-037: a dump from a position below 4 or beyond the end of a binlog gets no ER 1236: the session is closed (sender_single_file_context throws, network_service.cpp handle_exception) or, past the end of a closed binlog, the next binlog is streamed and EOF sent; a blocking dump past the end of the last binlog waits
-listener_command_fuzz_test */binlog_dump_error_past_end/tls  Tomislav PBT-037: as without TLS
-listener_command_fuzz_test */binlog_dump_error_inside_event  Tomislav PBT-037 (PBS-112 fixed only the crash): a dump from a position inside an event gets the artificial ROTATE and FORMAT_DESCRIPTION, then a closed connection or garbage events, never ER 1236
-listener_command_fuzz_test */binlog_dump_error_inside_event/tls  Tomislav PBT-037: as without TLS
+listener_command_fuzz_test */binlog_dump_error_past_end  PBS-200, Tomislav PBT-037: a dump from a position below 4 or beyond the end of a binlog gets no ER 1236: the session is closed (sender_single_file_context throws, network_service.cpp handle_exception) or, past the end of a closed binlog, the next binlog is streamed and EOF sent; a blocking dump past the end of the last binlog waits
+listener_command_fuzz_test */binlog_dump_error_past_end/tls  PBS-200, Tomislav PBT-037: as without TLS
+listener_command_fuzz_test */binlog_dump_error_inside_event  PBS-200, Tomislav PBT-037 (PBS-112 fixed only the crash): a dump from a position inside an event gets the artificial ROTATE and FORMAT_DESCRIPTION, then a closed connection or garbage events, never ER 1236
+listener_command_fuzz_test */binlog_dump_error_inside_event/tls  PBS-200, Tomislav PBT-037: as without TLS
 listener_command_fuzz_test */heartbeat_version_follows_dump_flag  Tomislav PBT-048: an idle blocking dump without USE_HEARTBEAT_EVENT_V2 gets HEARTBEAT_LOG_EVENT_V2 (type 41) instead of HEARTBEAT_LOG_EVENT (27): sender_single_file_context::generate_heartbeat() always calls generate_heartbeat_log_v2_event_ex()
 listener_command_fuzz_test */heartbeat_version_follows_dump_flag/tls  Tomislav PBT-048: as without TLS
 listener_command_fuzz_test */regex_after_line_feed  Tomislav PBT-095: since upstream dd29e75 (PBS-140) the handshake patterns are compiled with Boost.Regex without boost::regex::no_mod_m, so '^\s*SET' also matches after a line feed: 'SELECT 1\nSET NAMES utf8mb4' and the like are answered OK
@@ -480,7 +480,7 @@ config_contract_test */unknown_key*  PBS-196 (Tomislav PBT-030): unknown or miss
 config_contract_test */replication.rewrite.base_file_name/empty_string  PBS-194 (Tomislav PBT-029): an empty rewrite.base_file_name is accepted at load
 config_contract_test */replication.rewrite.base_file_name/slash  PBS-194 (Tomislav PBT-029): a '/'-containing rewrite.base_file_name is accepted at load
 config_contract_test */replication.rewrite.base_file_name/dot_dot  PBS-194 (Tomislav PBT-029): rewrite.base_file_name '..' is accepted at load
-config_contract_test */replication_source.server_uuid/upper_case  Tomislav PBT-036: an upper-case replication_source.server_uuid is accepted though the README requires the lowercase canonical form
+config_contract_test */replication_source.server_uuid/upper_case  PBS-199, Tomislav PBT-036: an upper-case replication_source.server_uuid is accepted though the README requires the lowercase canonical form
 config_contract_test */readme/options_match_table  PBS-197 (README doc error): README.md:602 documents '<connection.tls.ca>', the option is 'connection.tls.ciphersuites' (no bullet for it)
 config_contract_test */readme/sample_keys_documented  PBS-197 (README doc error): the sample's 'connection.tls.ciphersuites' has no bullet (README.md:602 calls it 'connection.tls.ca')
 config_contract_test */readme/unit_multipliers  README doc error (NEW): README.md:656 says 'G' means 2^30 but the example is '42 * 2^20' bytes
@@ -499,8 +499,8 @@ gtid_text_oracle_test */other_mysql_accepts_pbs_rejects  ticket 104: sets whose 
 listener_differential_test */statements_replica*  PBS-185: the semisync probe (SELECT @@global.rpl_semi_sync_source_enabled / _master_enabled) gets ER 1064 instead of 1193, and 'SET @rpl_semi_sync_replica = 1, ...' ER 1064 instead of OK; with a GTID source also PBS-102 (GTID_MODE reported as OFF)
 listener_differential_test */statements_near_miss*  PBS-103: prefixes of the known statements are accepted; ticket 97: the demo query is answered
 listener_differential_test */statements_line_feed*  Tomislav PBT-095: a statement followed by a line feed and more text is accepted as the known one
-listener_differential_test */binlog_dump_errors*  Tomislav PBT-037: dumps MySQL refuses with ER 1236 end with a closed connection
-listener_differential_test */binlog_dump_names*  PBS-187: './binlog.000001', a path or a name with a trailing NUL is closed without an error (MySQL streams the binlog); Tomislav PBT-037: a trailing space gets no ER 1236
+listener_differential_test */binlog_dump_errors*  PBS-200, Tomislav PBT-037: dumps MySQL refuses with ER 1236 end with a closed connection
+listener_differential_test */binlog_dump_names*  PBS-187: './binlog.000001', a path or a name with a trailing NUL is closed without an error (MySQL streams the binlog); PBS-200, Tomislav PBT-037: a trailing space gets no ER 1236
 listener_differential_test */heartbeat_v1*  Tomislav PBT-048: HEARTBEAT_V2 events are sent to a client that did not ask for them
 listener_differential_test gtid/binlog_dump_gtid_sets  Tomislav PBT-037: GTID sets MySQL refuses with ER 1236 get EOF, an idle dump or more transactions
 listener_differential_test position/binlog_dump_gtid_sets/source-gtid  PBS-102 (won't do): a position-mode PBS refuses GTID auto-positioning (ER 1236 where MySQL streams)
@@ -537,3 +537,8 @@ keyring_test gtid/a_kek_replaced_gcm  ticket 109 (PBS-195): since PBS-165 a star
 keyring_test gtid/e_wrong_keyring_gcm  ticket 109 (PBS-195): since PBS-165 a start in GTID mode never unwraps the last binlog's file key, so a replaced AES-256-GCM KEK (same id, other bytes) is no longer refused: every fetch exits 0 and the new binlogs are readable only with the other key (ticket 85 (PBS-161) in position mode needs a rotation for this)
 damaged_binlog_consumers_test gtid/S2_gtid_other_uuid_keyless/C2_replay_stop_datetime  ticket 81 (PBS-147): the replay up to the stop time applies the foreign transaction in place of the source's (passes when the stop time falls before it)
 damaged_binlog_consumers_test gtid/S3_length_smaller/C2_replay_stop_datetime  ticket 82 (PBS-148): the replay up to the stop time silently leaves out the cut-off transaction's rows
+rewrite_attack_test gtid/rotation_across_reconnects  PBS-202: a reconnect inside one pull continues the open binlog (collector_context::can_continue_current_binlog()) and appends the first transaction whatever rewrite.file_size says: after 7 reconnects one 1K binlog holds all 9 transactions
+config_contract_test */rule/encryption/cipher_unknown  PBS-193: a CTR-mode cipher name OpenSSL does not know is refused with "only CTR mode is supported for data encryption cipher", which does not name it
+config_contract_test */rule/encryption/cipher_misspelled  PBS-193: 'AREA-128-CTR' is refused with "only CTR mode is supported for data encryption cipher", which does not name it
+metadata_tamper_test */stray_gap_binlog  PBS-201: a magic-only data file two names after the last binlog is not taken for the leftover of an interrupted rotation: every fetch stops with "storage contains an object that is not referenced in the binlog index"
+metadata_tamper_test */stray_far_binlog  PBS-201: as stray_gap_binlog, nine names after the last binlog

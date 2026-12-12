@@ -360,8 +360,8 @@ keystream the previous binlog's known plaintext gives, every appended byte
 decrypts (ticket 63, PBS-137). A `fetch` that refuses the edited metadata passes
 either case.
 
-A sweep added later that day edits one member at a time (82 cases in
-position mode, 84 in GTID mode; `--cases` selects some, `--storage s3` runs
+A sweep added later that day edits one member at a time (85 cases in
+position mode, 87 in GTID mode; `--cases` selects some, `--storage s3` runs
 them on the local S3 server, where the edits go through the S3 API): `size`,
 the GTID sets, timestamps, `last_sequence_number`, `version`, every part of
 the `encryption` record, the whole file, `binlog.index` and `metadata.json`.
@@ -373,6 +373,14 @@ wrong types, GTID edits and index edits are refused cleanly. 27 cases fail
 (28 in GTID mode), the same on file storage, on S3 and with the ASan build:
 
 - `"encryption": null` gives plaintext like a removed record (ticket 62, PBS-136).
+- Three `stray_*` cases (2026-12-12) add a data file that holds only the
+  binlog magic 1, 2 or 9 sequence numbers after the last binlog, in no index
+  and with no metadata. `fetch` must exit 0 and remove it. The next name is
+  removed as the leftover of an interrupted rotation, but with a gap every
+  later `fetch` and `pull` stops with "storage contains an object that is
+  not referenced in the binlog index" (PBS-201, both modes; the crash
+  harnesses could not find it, because a crash of PBS only ever leaves the
+  next name).
 - Lowering the block counter in the stored data IV makes the appended data
   reuse the keystream of the same binlog's start, and in GTID mode with
   rewrite a lowered `size` does the same over the truncated transactions
@@ -618,6 +626,12 @@ the README keyring sample) and 5 README errors (`connection.tls.ca` at line
 602 for `connection.tls.ciphersuites`, the 'G' example at 656, trailing
 commas in three output examples, `"version"` missing from the output
 examples). No new code bug.
+
+Refusals were judged by the outcome only, so a refusal with a misleading
+message passed: `rule/encryption/cipher_unknown` (`FOO-256-CTR`) recorded
+"only CTR mode is supported" and was green. Since 2026-12-12 a case can
+also require the message to name the refused value. `cipher_unknown` and
+the new `cipher_misspelled` (`AREA-128-CTR`) do, and both fail (PBS-193).
 
 ```sh
 python3 extra/qa/config_contract_test.py --binsrv <binary> \
@@ -1126,6 +1140,16 @@ Tomislav PBT-076; no other case spans `file_size` across runs) and
 every harness sets true through `fetch_crash_test.py`: the first transaction
 of every connection is refused with "extra bytes in the gtid_log event
 body", PBS-181). Both are expected to fail (from the code at upstream `ffdaf38`; not yet run).
+Since PBS-165 (merged 2026-12-07) every start opens a new binlog, and
+`rotation_across_fetch_runs` passes.
+
+`rotation_across_reconnects` (2026-12-12) does the same with one `pull`
+that keeps running: before each of eight transactions its dump connection
+is killed on the source, and `pull` connects again after `idle_time`. A
+reconnect inside one process continues the open binlog without checking
+`file_size`, so all transactions end up in one binlog (PBS-202). The case
+sets `read_timeout` to 5 s so that `pull` stops cleanly on SIGTERM (ticket
+43, PBS-116) and writes its last transaction.
 
 `--random-kills` sets the number of kills of the last case (default 10).
 

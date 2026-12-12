@@ -4,6 +4,8 @@ anchor: magiconlyreader
 title: After the source crashes right after a rotation, no client of `pull` can read past the binlog left holding only the binlog magic
 type: Bug
 component_line: pull replication source (sender_single_file_context), binsrv (storage)
+jira: PBS-198
+jira_overview: PBS-198
 status: open
 status_text: Open
 priority: High

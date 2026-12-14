@@ -276,6 +276,17 @@ end the segment at the wrong place, went unnoticed. Two cases were added to
 Each of the six mutants was applied by hand and rebuilt. The new cases kill
 all six; the old safety case kills none.
 
+The run of 2026-12-13 found two more at `rewriter.cpp:258`, the loop that
+recomputes a rewritten GTID_TAGGED_LOG event's size until its
+`transaction_length` field fits. `<` to `<=` on the iteration bound is
+equivalent (the loop settles within two rounds). `<` to `>=` skips the loop,
+so `transaction_length` keeps the source event's size whenever the rewrite
+changes it. `RewriterRenumbersTransactionsSafely` checks `transaction_length`,
+but its source sequence numbers stayed below 9, so a renumbered event never
+changed size. The generator now starts a source binlog either at 1 or at a
+sequence number up to 2^40 (a dump that begins inside a busy binlog), and the
+renumbered tagged event shrinks. Applied by hand, the mutant is killed.
+
 Each test file opens with a comment block describing its properties in detail;
 start there when changing or extending one.
 

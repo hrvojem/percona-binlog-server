@@ -31,7 +31,9 @@
 //     in the same local file must still be covered by the new
 //     last_committed;
 //   * next_event_position and transaction_length match where the events
-//     land, and GTIDs and all other event contents are unchanged.
+//     land (also when a tagged GTID event shrinks because a large source
+//     sequence_number is renumbered), and GTIDs and all other event
+//     contents are unchanged.
 //
 // Source events always carry checksums, as the collector requires in the
 // rewrite mode.
@@ -186,7 +188,8 @@ struct source_transaction {
   std::size_t tag_index;
   binsrv::gtids::gno_t gno;
   // the source binlog the transaction comes from, and its logical clock
-  // there (sequence_number restarts at 1 in every source binlog)
+  // there (sequence_number restarts at 1 in every source binlog, but a dump
+  // that starts inside a binlog sees it begin anywhere)
   std::size_t source_binlog;
   seq_no_t sequence_number;
   seq_no_t last_committed;
@@ -226,8 +229,16 @@ source_transactions() {
     for (std::size_t binlog{0U}; binlog < number_of_source_binlogs; ++binlog) {
       const auto number_of_transactions{tc.draw(gs::integers<std::size_t>(
           {.min_value = 0U, .max_value = max_transactions_per_binlog}))};
+      // the source numbers a binlog from 1, but a dump that starts inside a
+      // busy binlog sees a large first sequence_number; renumbered from 1,
+      // such a tagged GTID event shrinks, and so must its
+      // transaction_length (Mull: rewriter.cpp's size loop)
+      const auto first_sequence_number{tc.draw(gs::one_of(
+          {gs::just(seq_no_t{1U}),
+           gs::integers<seq_no_t>({.min_value = 2U,
+                                   .max_value = seq_no_t{1U} << 40U})}))};
       for (std::size_t index{0U}; index < number_of_transactions; ++index) {
-        const seq_no_t sequence_number{index + 1U};
+        const seq_no_t sequence_number{first_sequence_number + index};
         source_transaction transaction{
             .tagged = tc.draw(gs::booleans()),
             .uuid_index = tc.draw(gs::integers<std::size_t>(
@@ -1159,9 +1170,12 @@ BOOST_AUTO_TEST_CASE(RewriterGtidEventWithoutChecksumGetsItsSize) {
     // transaction_length may cross an encoding boundary, so it may grow
     // more (in production 'rewrite' refuses sources without checksums, so
     // the transaction_length this path computes - which does not count the
-    // footers added to the later events - is never written)
+    // footers added to the later events - is never written); renumbered
+    // from a large source sequence_number it shrinks, and only the size
+    // field check below applies
     if (transaction.tagged) {
-      require(std::size(buffer) >= std::size(source) + footer_size,
+      require(transaction.sequence_number != 1U ||
+                  std::size(buffer) >= std::size(source) + footer_size,
               "the rewritten tagged event has " +
                   std::to_string(std::size(buffer)) + " bytes, at least " +
                   std::to_string(std::size(source) + footer_size) +

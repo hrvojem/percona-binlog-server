@@ -33,10 +33,9 @@ binsrv/events/common_header_view.cpp:102:27 cxx_ge_to_gt  # the delimiter code h
 binsrv/events/composite_binlog_name.cpp:64:33 cxx_le_to_lt  # an empty base name is rejected later
 binsrv/events/gtid_tagged_log_body_impl.cpp:223:18 cxx_le_to_lt  # known_last_non_ignorable_field_id is 0
 binsrv/events/reader_context.cpp:600:3 cxx_pre_inc_to_pre_dec  # cycle_number_ is only compared with 0
-binsrv/events/rewriter.cpp:166:29 cxx_gt_to_ge  # equal: both branches give 0
 util/native_file_operations_helpers_posix.cpp:39:23 cxx_lt_to_le  # open() never returns 0 (stdin)
-binsrv/events/rewriter.cpp:190:29 cxx_ne_to_eq  # unreachable: rewrite mode refuses sources without checksums (collector_context.cpp:317), so no checksum is ever added and event_size never changes
 binsrv/events/gtid_tagged_log_body_impl.cpp:533:18 cxx_lt_to_le  # equivalent: the width iteration ends within 9 steps (8 width changes at most)
+binsrv/events/rewriter.cpp:258:21 cxx_lt_to_le  # equivalent: the GTID_TAGGED_LOG size loop converges within 2 iterations, never reaching 9
 util/flag_set.hpp:172:33 cxx_lt_to_le  # equivalent: after 16 shifts the 16-bit mask is 0, so the extra iteration finds no bit
 
 # ---------------------------------------------------------------------------

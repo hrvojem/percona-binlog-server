@@ -577,6 +577,16 @@ public:
     return result;
   }
   [[nodiscard]] object_bytes read(std::string_view name) override {
+    // an empty object is not read through the backend: the AWS CRT client
+    // asks for a byte range, which S3 answers with 416 InvalidRange for an
+    // empty object, and the client recovers only when the reply carries
+    // ActualObjectSize (AWS, MinIO; not VersityGW, Garage or SeaweedFS:
+    // ticket 115)
+    const auto objects{backend_->list_objects()};
+    const auto found{objects.find(std::string{name})};
+    if (found != std::cend(objects) && found->second == 0U) {
+      return {};
+    }
     return backend_->get_object(name);
   }
   void write(std::string_view name, const object_bytes &content) override {

@@ -416,7 +416,8 @@ def harness_command(args, workdir: Path) -> list:
                         "group_replication_test", "event_variety_test",
                         "reader_after_source_crash_test",
                         "backup_restore_test", "kill_point_test",
-                        "restart_churn_test", "checksum_change_test"):
+                        "restart_churn_test", "checksum_change_test",
+                        "pull_reconnect_test"):
         return script + common + mode
     if args.harness == "clock_test":
         # the binlog_server process runs under libfaketime; the nightly
@@ -467,7 +468,8 @@ def harness_cases(args, returncode: int, output: str, lines: list,
                         "group_replication_test", "tla_models_test",
                         "reader_after_source_crash_test",
                         "backup_restore_test", "kill_point_test",
-                        "restart_churn_test", "checksum_change_test"):
+                        "restart_churn_test", "checksum_change_test",
+                        "pull_reconnect_test"):
         cases = []
         for result, _ in objects:
             if "case" not in result:

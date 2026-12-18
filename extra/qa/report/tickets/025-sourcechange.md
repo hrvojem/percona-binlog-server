@@ -48,5 +48,6 @@ The storage records the source's identity and lineage, and `fetch` refuses to co
 ### Tests
 
 - `extra/qa/source_change_test.py` runs the reset, identity, purge and restart scenarios and checks, after each, that the storage is still a valid copy of the current source. The reset and identity scenarios fail today on MySQL 8.4.8; purge and restart pass.
+- `extra/qa/pull_reconnect_test.py` makes each change twice: during a reconnect inside one running `pull`, and across a stop and a fresh start. On 2026-12-18 (debug build, MySQL 8.4.8, both modes) the identity change went unnoticed in both variants: `pull` kept running with no error and stored the second server's binlogs next to the first's. A reset or purge stops `pull` with the source's ER 1236 in both variants, so the reconnect path is no worse than a restart here.
 
 @verified Verified on Linux (Ubuntu 24.04, GCC 14, AddressSanitizer build) with MySQL 8.4.8 and file storage. Open on upstream main @ `ee82afa`. Since `0442214`: `extra/qa/stuck_storage_recovery_test.py` (Mondays position, Fridays gtid), states `source_reset` and `source_reset_longer`; the repairs that stay wrong are known failures of this ticket.
